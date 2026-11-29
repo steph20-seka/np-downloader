@@ -3,8 +3,6 @@
 Plugin QGIS (3.30 et plus) pour télécharger les données climatiques de NASA POWER ou d'ERA5 (via Open-Meteo)
 (pluie, température, humidité, vent, rayonnement), au pas quotidien, mensuel ou annuel.
 
-Version dérivée de « NASA Power Downloader » de Wise Kely (licence MIT).
-
 ## Utilisation
 
 1. Menu Web > NP Downloader.
