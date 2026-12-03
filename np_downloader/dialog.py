@@ -6,11 +6,12 @@ Disposition : bandeau titre, colonne de gauche pour choisir la source de la zone
 (Canevas, Couche, Point, Emprise), page de saisie au centre, variables et période à droite,
 sortie et suivi en bas.
 
-Règles de sécurité héritées du diagnostic de la version d'origine :
+Règles de sécurité :
   - le système de coordonnées du projet n'est JAMAIS modifié ;
   - toute emprise en degrés est reprojetée dans le système de la carte avant un zoom ;
   - l'emprise du canevas est reprojetée en WGS 84 avant le calcul des cellules ;
   - un rendu de couche est remplacé en entier (setRenderer), jamais modifié en place.
+Textes français et anglais : i18n.py (bouton en haut à droite).
 Sources : NASA POWER (cellules de 55 km) ou ERA5 via Open-Meteo (cellules de 28 km).
 Bibliothèques : qgis.core / qgis.gui / qgis.PyQt (QGIS 3.30+), power_core (bibliothèque standard).
 """
@@ -24,36 +25,32 @@ from qgis.core import (
 from qgis.gui import QgsFileWidget, QgsMapLayerComboBox
 import time
 
-from qgis.PyQt.QtCore import QDate, QSettings, QThread, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import QDate, QSettings, QThread, QUrl, Qt, pyqtSignal
 from qgis.PyQt.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import power_core as core
+from .i18n import language, param_label, set_language, tr
 
 WGS84 = QgsCoordinateReferenceSystem("EPSG:4326")
-PREVIEW_NAME = "Cellules NP (aperçu)"
 DEFAULT_SOURCE = "nasa"
 SETTINGS = "NPDownloader"
 DEFAULT_FOLDER = "P:/Projets SIG"
-MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
-        "septembre", "octobre", "novembre", "décembre"]
 # Les jeux de données ont quelques jours de retard : on ne demande pas plus récent.
 DELAI_JOURS = 7
-UNITES = {"quotidien": "jours", "mensuel": "mois", "annuel": "années"}
 
-# (identifiant, libellé du bouton)
-MODES = [
-    ("canvas", "Canevas"),
-    ("layer", "Couche"),
-    ("point", "Point"),
-    ("box", "Emprise"),
-]
+MODES = ["canvas", "layer", "point", "box"]
 
 STYLE = """
-QLabel#header { background: #4a5560; color: #f3f1ec; padding: 12px 18px; }
+QFrame#header { background: #4a5560; }
+QFrame#header QLabel { color: #f3f1ec; }
+QPushButton#lang { background: transparent; color: #d9d6cf; border: 1px solid #8a939b;
+                   padding: 4px 10px; }
+QPushButton#lang:checked { background: #f3f1ec; color: #4a5560; border-color: #f3f1ec; }
+QLabel#group { color: #5d6a73; font-weight: bold; padding-top: 6px; }
 QLabel#section { color: #7a7468; font-weight: bold; letter-spacing: 1px; }
 QPushButton#mode { text-align: left; padding: 8px 14px; border: 1px solid #d3cfc6;
                    border-radius: 3px; background: #f4f2ed; }
@@ -103,7 +100,7 @@ class Telechargeur(QThread):
                 return appel()
             except core.PowerError as exc:
                 if "HTTP 429" in str(exc) and essai < 3 and not self.annule:
-                    self.message.emit("  Quota du serveur atteint : pause de 60 s, puis nouvel essai.")
+                    self.message.emit(tr("quota"))
                     self._attendre(60)
                     if self.annule:
                         raise
@@ -124,18 +121,15 @@ class Telechargeur(QThread):
         lon, lat = self.cells[0]
         debut = QDate.fromString(self.start_s, "yyyyMMdd")
         fin = min(debut.addDays(4), QDate.fromString(self.end_s, "yyyyMMdd")).toString("yyyyMMdd")
-        self.message.emit("Vérification de la source (requête test)...")
+        self.message.emit(tr("probing"))
         if self.step != "quotidien" and self.source == "nasa":
             rows = self._requete(lambda: core.fetch_nasa_series(lon, lat, self.start_s, self.start_s, self.params, "mensuel"))
         else:
             rows = self._requete(lambda: core.fetch_point(self.source, lon, lat, self.start_s, fin, self.params))
         vides = [p for p in self.params if not any(r.get(p) is not None for r in rows)]
         if vides:
-            raise core.PowerError(
-                "La source ne fournit aucune valeur pour : " + ", ".join(vides)
-                + ". Décoche ces variables ou change de source."
-            )
-        self.message.emit("  Source vérifiée, toutes les variables répondent.")
+            raise core.PowerError(tr("probe_empty", vars=", ".join(vides)))
+        self.message.emit(tr("probe_ok"))
 
     def run(self):
         total = len(self.cells)
@@ -151,15 +145,15 @@ class Telechargeur(QThread):
             if i in self.done:
                 self.avancement.emit(int(i / total * 100))
                 continue
-            self.message.emit(f"Cellule {i}/{total} ({lat:.3f}, {lon:.3f})...")
+            self.message.emit(tr("cell_progress", i=i, total=total, lat=f"{lat:.3f}", lon=f"{lon:.3f}"))
             try:
                 rows = self._requete(lambda: self._obtenir(lon, lat))
             except core.PowerError as exc:
                 self.echecs.append(i)
-                self.message.emit(f"  Échec : {exc}")
+                self.message.emit(tr("cell_failed", error=exc))
             else:
                 self.done[i] = rows
-                self.message.emit(f"  {len(rows)} {UNITES[self.step]} reçus.")
+                self.message.emit(tr("received", n=len(rows), unit=tr("unit_" + self.step)))
             self.avancement.emit(int(i / total * 100))
 
 
@@ -174,11 +168,50 @@ class NpDialog(QDialog):
         self._job_key, self._done, self._job, self._failed, self._worker = None, {}, None, [], None
         self._running = False
         self._preview_id = None
+        self._texts = []              # (fonction d'écriture, clé de texte)
+        self._bbox = None             # dernière emprise validée
+        # Langue mémorisée ; à défaut, celle de l'interface de QGIS.
+        s = QSettings(SETTINGS, "NPDownloader")
+        saved = s.value("langue", "")
+        if not saved:
+            locale = str(QSettings().value("locale/userLocale", "") or "")
+            saved = "fr" if locale.lower().startswith("fr") else "en"
+        set_language(saved)
         self.setWindowTitle("NP Downloader")
-        self.setMinimumWidth(760)
         self.setStyleSheet(STYLE)
         self._build_ui()
         self.finished.connect(self._remove_preview)
+
+    # ------------------------------------------------------------------ langue
+    def _t(self, setter, key):
+        """Écrit le texte maintenant et le réécrira à chaque changement de langue."""
+        setter(tr(key))
+        self._texts.append((setter, key))
+
+    def _retranslate(self):
+        for setter, key in self._texts:
+            setter(tr(key))
+        for combo, prefix in ((self.cb_source, "src_"), (self.cb_step, "step_"),
+                              (self.cb_preset, "preset_"), (self.cb_format, "fmt_")):
+            for i in range(combo.count()):
+                combo.setItemText(i, tr(f"{prefix}{combo.itemData(i)}"))
+        for combo in (self.cb_start_month, self.cb_end_month):
+            for i, name in enumerate(tr("months").split(",")):
+                combo.setItemText(i, name)
+        for code, cb in self.param_checks.items():
+            cb.setText(f"{param_label(code)}  [{code}]")
+        for label, key in self._group_labels:
+            label.setText(tr(key))
+        self._fit_params()
+        self._show_info()
+        layer = QgsProject.instance().mapLayer(self._preview_id) if self._preview_id else None
+        if layer is not None:
+            layer.setName(tr("preview"))
+
+    def _on_language(self, button):
+        set_language(button.property("langue"))
+        QSettings(SETTINGS, "NPDownloader").setValue("langue", language())
+        self._retranslate()
 
     # ------------------------------------------------------------------ interface
     def _build_ui(self):
@@ -186,11 +219,30 @@ class NpDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        header = QLabel(
-            "<span style='font-size:17pt; font-weight:bold;'>NP Downloader</span><br>"
-            "<span style='font-size:9pt;'>Données climatiques quotidiennes · NASA POWER et ERA5</span>"
-        )
+        header = QFrame()
         header.setObjectName("header")
+        head = QHBoxLayout(header)
+        head.setContentsMargins(18, 12, 18, 12)
+        head.setSpacing(4)
+        titles = QVBoxLayout()
+        name = QLabel("<span style='font-size:17pt; font-weight:bold;'>NP Downloader</span>")
+        subtitle = QLabel()
+        self._t(subtitle.setText, "subtitle")
+        titles.addWidget(name)
+        titles.addWidget(subtitle)
+        head.addLayout(titles)
+        head.addStretch(1)
+        self.lang_group = QButtonGroup(self)
+        for code, text in (("fr", "Français"), ("en", "English")):
+            btn = QPushButton(text)
+            btn.setObjectName("lang")
+            btn.setCheckable(True)
+            btn.setAutoDefault(False)
+            btn.setProperty("langue", code)
+            btn.setChecked(code == language())
+            self.lang_group.addButton(btn)
+            head.addWidget(btn, 0, Qt.AlignTop)
+        self.lang_group.buttonClicked.connect(self._on_language)
         root.addWidget(header)
 
         body = QWidget()
@@ -201,14 +253,16 @@ class NpDialog(QDialog):
 
         # --- colonne de gauche : source de la zone
         left = QVBoxLayout()
-        lbl = QLabel("ZONE D'ÉTUDE")
+        lbl = QLabel()
+        self._t(lbl.setText, "sec_area")
         lbl.setObjectName("section")
         left.addWidget(lbl)
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
         self.mode_buttons = {}
-        for index, (key, text) in enumerate(MODES):
-            btn = QPushButton(text)
+        for index, key in enumerate(MODES):
+            btn = QPushButton()
+            self._t(btn.setText, "mode_" + key)
             btn.setObjectName("mode")
             btn.setCheckable(True)
             btn.setMinimumWidth(130)
@@ -217,12 +271,13 @@ class NpDialog(QDialog):
             left.addWidget(btn)
         self.mode_buttons["canvas"].setChecked(True)
         left.addSpacing(10)
-        lbl = QLabel("SOURCE DES DONNÉES")
+        lbl = QLabel()
+        self._t(lbl.setText, "sec_source")
         lbl.setObjectName("section")
         left.addWidget(lbl)
         self.cb_source = QComboBox()
-        for key, spec in core.SOURCES.items():
-            self.cb_source.addItem(spec["label"], key)
+        for key in core.SOURCES:
+            self.cb_source.addItem(tr("src_" + key), key)
         self.cb_source.setMaximumWidth(190)
         left.addWidget(self.cb_source)
         left.addStretch(1)
@@ -231,6 +286,7 @@ class NpDialog(QDialog):
         # --- colonne du centre : page de saisie + coordonnées retenues
         center = QVBoxLayout()
         self.stack = QStackedWidget()
+        self.stack.setMinimumSize(290, 190)
         self.stack.addWidget(self._page_canvas())
         self.stack.addWidget(self._page_layer())
         self.stack.addWidget(self._page_point())
@@ -240,11 +296,14 @@ class NpDialog(QDialog):
         info = QFrame()
         info.setObjectName("info")
         info_layout = QVBoxLayout(info)
-        title = QLabel("COORDONNÉES RETENUES (WGS 84)")
+        title = QLabel()
+        self._t(title.setText, "sec_coords")
         title.setObjectName("section")
-        self.lbl_bbox = QLabel("Aucune zone prise pour l'instant.")
+        self.lbl_bbox = QLabel(tr("no_area"))
         self.lbl_cells = QLabel("")
         self.lbl_cells.setWordWrap(True)
+        self.lbl_bbox.setWordWrap(True)
+        info.setMinimumHeight(120)
         info_layout.addWidget(title)
         info_layout.addWidget(self.lbl_bbox)
         info_layout.addWidget(self.lbl_cells)
@@ -254,56 +313,73 @@ class NpDialog(QDialog):
 
         # --- colonne de droite : variables et période
         right = QVBoxLayout()
-        box = QGroupBox("Variables")
-        self.param_layout = QVBoxLayout(box)
+        box = QGroupBox()
+        self._t(box.setTitle, "box_vars")
+        vars_layout = QVBoxLayout(box)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumHeight(190)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        self.param_layout = QVBoxLayout(inner)
+        scroll.setWidget(inner)
+        vars_layout.addWidget(scroll)
         self.param_checks = {}
+        self._group_labels = []
+        self.param_scroll = scroll
         self._rebuild_params()
-        right.addWidget(box)
+        right.addWidget(box, 1)
 
-        box = QGroupBox("Période (mois entiers)")
+        box = QGroupBox()
+        self._t(box.setTitle, "box_period")
         form = QFormLayout(box)
         self.cb_preset = QComboBox()
-        self.cb_preset.addItem("Raccourci...", 0)
-        self.cb_preset.addItem("Dernière année complète", 1)
-        self.cb_preset.addItem("5 dernières années complètes", 5)
-        self.cb_preset.addItem("10 dernières années complètes", 10)
-        self.cb_preset.addItem("30 dernières années complètes", 30)
+        for years in (0, 1, 5, 10, 30):
+            self.cb_preset.addItem(tr(f"preset_{years}"), years)
         self.cb_start_month, self.sp_start_year, row_start = self._period_row(2020, 1)
         self.cb_end_month, self.sp_end_year, row_end = self._period_row(2025, 12)
         self.cb_step = QComboBox()
-        for code, label in core.STEPS:
-            self.cb_step.addItem(label, code)
-        form.addRow("Pas de temps", self.cb_step)
-        form.addRow("Raccourci", self.cb_preset)
-        form.addRow("Début", row_start)
-        form.addRow("Fin", row_end)
+        for code in core.STEPS:
+            self.cb_step.addItem(tr("step_" + code), code)
+        for key, field in (("step", self.cb_step), ("preset", self.cb_preset),
+                           ("start", row_start), ("end", row_end)):
+            label = QLabel()
+            self._t(label.setText, key)
+            form.addRow(label, field)
         right.addWidget(box)
-        right.addStretch(1)
         cols.addLayout(right)
 
         # --- bas : sortie, suivi, boutons
         footer = QVBoxLayout()
         footer.setContentsMargins(16, 0, 16, 12)
-        out = QGroupBox("Sortie")
+        out = QGroupBox()
+        self._t(out.setTitle, "box_out")
         out_layout = QGridLayout(out)
         self.fw_dir = QgsFileWidget()
         self.fw_dir.setStorageMode(QgsFileWidget.GetDirectory)
-        self.fw_dir.setDialogTitle("Dossier de sortie")
-        self.chk_monthly = QCheckBox("Résumé mensuel")
+        self._t(self.fw_dir.setDialogTitle, "folder_title")
+        self.chk_monthly = QCheckBox()
+        self._t(self.chk_monthly.setText, "chk_monthly")
         self.chk_monthly.setChecked(True)
-        self.chk_cells = QCheckBox("Couche des cellules (moyennes)")
+        self.chk_cells = QCheckBox()
+        self._t(self.chk_cells.setText, "chk_cells")
         self.chk_cells.setChecked(True)
-        self.chk_load = QCheckBox("Ajouter à QGIS")
+        self.chk_load = QCheckBox()
+        self._t(self.chk_load.setText, "chk_load")
         self.chk_load.setChecked(True)
-        out_layout.addWidget(QLabel("Dossier :"), 0, 0)
+        lbl = QLabel()
+        self._t(lbl.setText, "folder")
+        out_layout.addWidget(lbl, 0, 0)
         out_layout.addWidget(self.fw_dir, 0, 1, 1, 3)
         out_layout.addWidget(self.chk_monthly, 1, 1)
         out_layout.addWidget(self.chk_cells, 1, 2)
         out_layout.addWidget(self.chk_load, 1, 3)
         self.cb_format = QComboBox()
-        self.cb_format.addItem("Excel français (point-virgule, virgule décimale)", "excel")
-        self.cb_format.addItem("QGIS / Python (virgule, point décimal)", "qgis")
-        out_layout.addWidget(QLabel("Format CSV :"), 2, 0)
+        self.cb_format.addItem(tr("fmt_excel"), "excel")
+        self.cb_format.addItem(tr("fmt_qgis"), "qgis")
+        lbl = QLabel()
+        self._t(lbl.setText, "csv_format")
+        out_layout.addWidget(lbl, 2, 0)
         out_layout.addWidget(self.cb_format, 2, 1, 1, 3)
         footer.addWidget(out)
 
@@ -317,10 +393,13 @@ class NpDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.btn_stop = QPushButton("Arrêter")
+        self.btn_stop = QPushButton()
+        self._t(self.btn_stop.setText, "btn_stop")
         self.btn_stop.setEnabled(False)
-        self.btn_close = QPushButton("Fermer")
-        self.btn_go = QPushButton("Télécharger")
+        self.btn_close = QPushButton()
+        self._t(self.btn_close.setText, "btn_close")
+        self.btn_go = QPushButton()
+        self._t(self.btn_go.setText, "btn_go")
         self.btn_go.setObjectName("primary")
         buttons.addWidget(self.btn_stop)
         buttons.addWidget(self.btn_close)
@@ -346,7 +425,7 @@ class NpDialog(QDialog):
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
         cb = QComboBox()
-        for name in MOIS:
+        for name in tr("months").split(","):
             cb.addItem(name)
         cb.setCurrentIndex(month - 1)
         sp = QSpinBox()
@@ -421,13 +500,11 @@ class NpDialog(QDialog):
     def _page_canvas(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        text = QLabel(
-            "Cadre la carte sur ta zone d'étude, puis clique sur le bouton. "
-            "L'emprise visible à l'écran est reprojetée en WGS 84 et convertie en "
-            "cellules NASA POWER. La carte ne bouge pas."
-        )
+        text = QLabel()
+        self._t(text.setText, "canvas_help")
         text.setWordWrap(True)
-        self.btn_canvas = QPushButton("Prendre le canevas")
+        self.btn_canvas = QPushButton()
+        self._t(self.btn_canvas.setText, "btn_canvas")
         self.btn_canvas.setObjectName("primary")
         self.btn_canvas.clicked.connect(self._capture_canvas)
         layout.addWidget(text)
@@ -440,12 +517,16 @@ class NpDialog(QDialog):
         layout = QVBoxLayout(page)
         self.cb_layer = QgsMapLayerComboBox()
         self.cb_layer.setFilters(_vector_filter())
-        self.chk_touch = QCheckBox("Seulement les cellules qui touchent la couche")
+        self.chk_touch = QCheckBox()
+        self._t(self.chk_touch.setText, "chk_touch")
         self.chk_touch.setChecked(True)
-        self.btn_layer = QPushButton("Prendre la couche")
+        self.btn_layer = QPushButton()
+        self._t(self.btn_layer.setText, "btn_layer")
         self.btn_layer.setObjectName("primary")
         self.btn_layer.clicked.connect(self._apply_zone)
-        layout.addWidget(QLabel("Couche de la zone d'étude (ou masque) :"))
+        label = QLabel()
+        self._t(label.setText, "layer_label")
+        layout.addWidget(label)
         layout.addWidget(self.cb_layer)
         layout.addWidget(self.chk_touch)
         layout.addWidget(self.btn_layer)
@@ -456,13 +537,16 @@ class NpDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.ed_lat = QLineEdit()
-        self.ed_lat.setPlaceholderText("Latitude, ex. 7.40")
+        self._t(self.ed_lat.setPlaceholderText, "ph_lat")
         self.ed_lon = QLineEdit()
-        self.ed_lon.setPlaceholderText("Longitude, ex. -7.56")
-        self.btn_point = QPushButton("Placer le point")
+        self._t(self.ed_lon.setPlaceholderText, "ph_lon")
+        self.btn_point = QPushButton()
+        self._t(self.btn_point.setText, "btn_point")
         self.btn_point.setObjectName("primary")
         self.btn_point.clicked.connect(self._apply_zone)
-        layout.addWidget(QLabel("Degrés décimaux, point comme séparateur :"))
+        label = QLabel()
+        self._t(label.setText, "point_label")
+        layout.addWidget(label)
         layout.addWidget(self.ed_lat)
         layout.addWidget(self.ed_lon)
         layout.addWidget(self.btn_point)
@@ -476,13 +560,16 @@ class NpDialog(QDialog):
         self.ed_w = QLineEdit()
         self.ed_s = QLineEdit()
         self.ed_e = QLineEdit()
-        for ed, ph in ((self.ed_n, "Nord"), (self.ed_w, "Ouest"),
-                       (self.ed_s, "Sud"), (self.ed_e, "Est")):
-            ed.setPlaceholderText(ph)
-        self.btn_box = QPushButton("Valider l'emprise")
+        for ed, key in ((self.ed_n, "north"), (self.ed_w, "west"),
+                        (self.ed_s, "south"), (self.ed_e, "east")):
+            self._t(ed.setPlaceholderText, key)
+        self.btn_box = QPushButton()
+        self._t(self.btn_box.setText, "btn_box")
         self.btn_box.setObjectName("primary")
         self.btn_box.clicked.connect(self._apply_zone)
-        layout.addWidget(QLabel("Emprise en degrés décimaux (WGS 84) :"), 0, 0, 1, 2)
+        label = QLabel()
+        self._t(label.setText, "box_label")
+        layout.addWidget(label, 0, 0, 1, 2)
         layout.addWidget(self.ed_n, 1, 0, 1, 2)
         layout.addWidget(self.ed_w, 2, 0)
         layout.addWidget(self.ed_e, 2, 1)
@@ -502,11 +589,31 @@ class NpDialog(QDialog):
             if widget is not None:
                 widget.deleteLater()
         self.param_checks = {}
-        for code, label, default in self._spec()["parametres"]:
-            cb = QCheckBox(f"{label}  [{code}]")
-            cb.setChecked(default)
-            self.param_checks[code] = cb
-            self.param_layout.addWidget(cb)
+        self._group_labels = []
+        spec = self._spec()
+        for group, codes in spec["groupes"]:
+            if group:
+                label = QLabel(tr(group))
+                label.setObjectName("group")
+                self._group_labels.append((label, group))
+                self.param_layout.addWidget(label)
+            for code in codes:
+                cb = QCheckBox(f"{param_label(code)}  [{code}]")
+                cb.setChecked(code in spec["defaut"])
+                self.param_checks[code] = cb
+                self.param_layout.addWidget(cb)
+        self.param_layout.addStretch(1)
+        self._fit_params()
+
+    def _fit_params(self):
+        """Largeur de la liste ajustée au plus long libellé : pas de défilement horizontal."""
+        widgets = list(self.param_checks.values()) + [label for label, _ in self._group_labels]
+        for widget in widgets:
+            widget.ensurePolished()
+        longest = max(w.sizeHint().width() for w in widgets)
+        margins = self.param_layout.contentsMargins()
+        bar = self.param_scroll.verticalScrollBar().sizeHint().width()
+        self.param_scroll.setMinimumWidth(longest + margins.left() + margins.right() + bar + 8)
 
     def _on_source_changed(self, *_):
         self._source = self.cb_source.currentData()
@@ -520,7 +627,7 @@ class NpDialog(QDialog):
         QApplication.processEvents()
 
     def _mode(self):
-        return MODES[self.mode_group.checkedId()][0]
+        return MODES[self.mode_group.checkedId()]
 
     # ------------------------------------------------------------------ canevas
     def _capture_canvas(self):
@@ -528,7 +635,7 @@ class NpDialog(QDialog):
         canvas = self.iface.mapCanvas()
         crs = canvas.mapSettings().destinationCrs()
         if not crs.isValid():
-            QMessageBox.warning(self, "NP Downloader", "Le système de coordonnées de la carte est invalide.")
+            QMessageBox.warning(self, "NP Downloader", tr("bad_crs"))
             return
         extent = canvas.extent()
         if crs != WGS84:
@@ -536,7 +643,7 @@ class NpDialog(QDialog):
             try:
                 extent = transform.transformBoundingBox(extent)
             except Exception:
-                QMessageBox.warning(self, "NP Downloader", "Impossible de reprojeter l'emprise de la carte en WGS 84.")
+                QMessageBox.warning(self, "NP Downloader", tr("bad_reproj"))
                 return
         self._canvas_bbox = (
             max(-180.0, extent.xMinimum()), max(-90.0, extent.yMinimum()),
@@ -550,9 +657,9 @@ class NpDialog(QDialog):
         try:
             value = float(text.strip().replace(",", "."))
         except ValueError:
-            raise core.PowerError(f"{name} : valeur invalide (écris par exemple 7.40).")
+            raise core.PowerError(tr("bad_value", name=name))
         if not low <= value <= high:
-            raise core.PowerError(f"{name} doit être compris entre {low} et {high}.")
+            raise core.PowerError(tr("out_of_range", name=name, low=low, high=high))
         return value
 
     def _compute_cells(self):
@@ -566,31 +673,31 @@ class NpDialog(QDialog):
             return [core.snap_to_grid(lon, lat, *self._steps())], (lon, lat, lon, lat)
 
         if mode == "box":
-            north = self._number(self.ed_n.text(), "Nord", -90, 90)
-            south = self._number(self.ed_s.text(), "Sud", -90, 90)
-            west = self._number(self.ed_w.text(), "Ouest", -180, 180)
-            east = self._number(self.ed_e.text(), "Est", -180, 180)
+            north = self._number(self.ed_n.text(), tr("north"), -90, 90)
+            south = self._number(self.ed_s.text(), tr("south"), -90, 90)
+            west = self._number(self.ed_w.text(), tr("west"), -180, 180)
+            east = self._number(self.ed_e.text(), tr("east"), -180, 180)
             cells = core.grid_cells(west, south, east, north, *self._steps())
             return self._check_count(cells), (west, south, east, north)
 
         if mode == "canvas":
             if self._canvas_bbox is None:
-                raise core.PowerError("Clique d'abord sur « Prendre le canevas ».")
+                raise core.PowerError(tr("need_canvas"))
             west, south, east, north = self._canvas_bbox
             cells = core.grid_cells(west, south, east, north, *self._steps())
             return self._check_count(cells), (west, south, east, north)
 
         layer = self.cb_layer.currentLayer()
         if layer is None:
-            raise core.PowerError("Choisis une couche pour la zone d'étude.")
+            raise core.PowerError(tr("need_layer"))
         if not layer.crs().isValid():
-            raise core.PowerError("La couche n'a pas de système de coordonnées défini.")
+            raise core.PowerError(tr("layer_no_crs"))
         transform = QgsCoordinateTransform(
             layer.crs(), WGS84, QgsProject.instance().transformContext()
         )
         extent = transform.transformBoundingBox(layer.extent())
         if extent.isEmpty() or extent.isNull():
-            raise core.PowerError("La couche est vide ou son emprise est nulle.")
+            raise core.PowerError(tr("layer_empty"))
         west, south = extent.xMinimum(), extent.yMinimum()
         east, north = extent.xMaximum(), extent.yMaximum()
         cells = core.grid_cells(west, south, east, north, *self._steps())
@@ -611,7 +718,7 @@ class NpDialog(QDialog):
             if kept:
                 cells = kept
             else:
-                self._log("Aucune cellule ne touche la couche : toutes les cellules de l'emprise sont gardées.")
+                self._log(tr("no_touch"))
         return self._check_count(cells), (west, south, east, north)
 
     def _steps(self):
@@ -624,14 +731,10 @@ class NpDialog(QDialog):
         if self.cb_step.currentData() != "quotidien":
             maximum = spec.get("max_cells_series", maximum)
         if len(cells) > maximum:
-            advice = ("Zoome davantage sur la région voulue ou réduis l'emprise."
-                      if self._source == "nasa" else
-                      "Réduis la zone d'étude ou choisis la source NASA POWER, dont les cellules sont plus grandes.")
-            raise core.PowerError(
-                f"{len(cells)} cellules à télécharger : c'est trop (maximum {maximum} pour cette source). " + advice
-            )
+            advice = tr("advice_nasa" if self._source == "nasa" else "advice_era5")
+            raise core.PowerError(tr("too_many", n=len(cells), maximum=maximum, advice=advice))
         if not cells:
-            raise core.PowerError("Aucune cellule ne recoupe la zone.")
+            raise core.PowerError(tr("no_cell"))
         return cells
 
     # ------------------------------------------------------------------ aperçu
@@ -643,27 +746,29 @@ class NpDialog(QDialog):
             QMessageBox.warning(self, "NP Downloader", str(exc))
             return
         self._cells = cells
-        west, south, east, north = bbox
-        if west == east and south == north:
-            c_lon, c_lat = cells[0]
-            self.lbl_bbox.setText(
-                f"Point : latitude {south:.4f}, longitude {west:.4f}\n"
-                f"Cellule de la grille : centre {c_lat:.4f}, {c_lon:.4f}"
-            )
-        else:
-            self.lbl_bbox.setText(
-                f"Nord {north:.4f}   Sud {south:.4f}\nOuest {west:.4f}   Est {east:.4f}"
-            )
-        self.lbl_cells.setText(
-            f"{len(cells)} cellule(s) de la source choisie. "
-            "Une requête sera envoyée par cellule."
-        )
+        self._bbox = bbox
+        self._show_info()
         # Avec le canevas, la carte reste telle que l'utilisateur l'a cadrée.
         self._show_preview(cells, bbox, zoom=self._mode() != "canvas")
 
+    def _show_info(self):
+        """Coordonnées retenues et nombre de cellules, dans la langue courante."""
+        if not self._bbox:
+            self.lbl_bbox.setText(tr("no_area"))
+            self.lbl_cells.setText("")
+            return
+        west, south, east, north = self._bbox
+        f = "{:.4f}".format
+        if west == east and south == north:
+            c_lon, c_lat = self._cells[0]
+            self.lbl_bbox.setText(tr("point_info", lat=f(south), lon=f(west), clat=f(c_lat), clon=f(c_lon)))
+        else:
+            self.lbl_bbox.setText(tr("bbox_info", n=f(north), s=f(south), w=f(west), e=f(east)))
+        self.lbl_cells.setText(tr("cells_info", n=len(self._cells)))
+
     def _show_preview(self, cells, bbox, zoom=True):
         self._remove_preview()
-        layer = QgsVectorLayer("Polygon?crs=EPSG:4326&field=id:string", PREVIEW_NAME, "memory")
+        layer = QgsVectorLayer("Polygon?crs=EPSG:4326&field=id:string", tr("preview"), "memory")
         features = []
         for i, (lon, lat) in enumerate(cells, start=1):
             feature = QgsFeature(layer.fields())
@@ -706,7 +811,7 @@ class NpDialog(QDialog):
         self._cancel = True
         if self._worker is not None:
             self._worker.annule = True
-        self._log("Arrêt demandé, fin de la requête en cours...")
+        self._log(tr("stop_asked"))
 
     def _set_running(self, running):
         self._running = running
@@ -722,23 +827,23 @@ class NpDialog(QDialog):
             self._cells = cells
             params = [c for c, cb in self.param_checks.items() if cb.isChecked()]
             if not params:
-                raise core.PowerError("Coche au moins une variable.")
+                raise core.PowerError(tr("need_var"))
             start, end = self._period_dates()
             latest = QDate.currentDate().addDays(-DELAI_JOURS)
             if end > latest:
                 end = latest
-                self._log(f"Fin ramenée au {end.toString('dd/MM/yyyy')} (les données les plus récentes arrivent avec quelques jours de retard).")
+                self._log(tr("end_clamped", date=end.toString("dd/MM/yyyy")))
             if start > end:
-                raise core.PowerError("La date de début est après la date de fin.")
+                raise core.PowerError(tr("start_after_end"))
             step = self.cb_step.currentData()
             if step == "annuel" and not any(
                 QDate(y, 1, 1) >= start and QDate(y, 12, 31) <= end
                 for y in range(start.year(), end.year() + 1)
             ):
-                raise core.PowerError("Le pas annuel demande au moins une année civile entière dans la période (de janvier à décembre).")
+                raise core.PowerError(tr("need_full_year"))
             folder = self.fw_dir.filePath().strip()
             if not folder or not os.path.isdir(folder):
-                raise core.PowerError("Choisis un dossier de sortie existant.")
+                raise core.PowerError(tr("need_folder"))
         except core.PowerError as exc:
             QMessageBox.warning(self, "NP Downloader", str(exc))
             return
@@ -753,7 +858,7 @@ class NpDialog(QDialog):
         if key != self._job_key:
             self._job_key, self._done = key, {}
         elif self._done:
-            self._log(f"Reprise : {len(self._done)} cellule(s) déjà reçue(s), on continue avec les autres.")
+            self._log(tr("resume", n=len(self._done)))
         self._job = {"folder": folder, "params": params, "start_s": start_s, "end_s": end_s,
                      "spec": spec, "cells": cells, "step": step}
         self.progress.setValue(0)
@@ -778,19 +883,19 @@ class NpDialog(QDialog):
         if not self._done:
             QMessageBox.critical(
                 self, "NP Downloader",
-                "Aucune donnée n'a été téléchargée. Le détail est dans le journal de la fenêtre.",
+                tr("nothing"),
             )
             return
         incomplete = len(self._done) < len(self._job["cells"])
         if incomplete:
-            self._log("Téléchargement incomplet : relance « Télécharger » pour reprendre où il s'est arrêté.")
-            answer = QMessageBox.question(
-                self, "NP Downloader",
-                f"{len(self._done)} cellule(s) sur {len(self._job['cells'])} reçues.\n"
-                "Enregistrer maintenant les données partielles ?\n"
-                "(Non : tu pourras reprendre le téléchargement ensuite.)",
-            )
-            if answer != QMessageBox.Yes:
+            self._log(tr("incomplete_log"))
+            box = QMessageBox(self)
+            box.setWindowTitle("NP Downloader")
+            box.setText(tr("incomplete_ask", done=len(self._done), total=len(self._job["cells"])))
+            b_yes = box.addButton(tr("yes"), QMessageBox.YesRole)
+            box.addButton(tr("no"), QMessageBox.NoRole)
+            box.exec_()
+            if box.clickedButton() is not b_yes:
                 return
         self._finalize()
 
@@ -814,27 +919,28 @@ class NpDialog(QDialog):
         core.set_format(self.cb_format.currentData())
         tag = f"{start_s}_{end_s}"
         prefix = spec["fichier"]
-        title = {"quotidien": "NP quotidien", "mensuel": "NP mensuel", "annuel": "NP annuel"}[step]
-        targets = [(step, title)]
+        title = tr("layer_" + step)
+        kinds = [step]
         if step == "quotidien" and self.chk_monthly.isChecked():
-            targets.append(("mensuel", "NP mensuel"))
+            kinds.append("mensuel")
         if self.chk_cells.isChecked():
-            targets.append(("cellules", "NP cellules"))
-        names = {kind: f"{prefix}_{kind}_{tag}.csv" for kind, _ in targets}
+            kinds.append("cellules")
+        # Noms de fichiers et de colonnes identiques dans les deux langues (chaînes de traitement stables).
+        names = {kind: f"{prefix}_{kind}_{tag}.csv" for kind in kinds}
         existing = [n for n in names.values() if os.path.exists(os.path.join(folder, n))]
         replace = True
         if existing:
             box = QMessageBox(self)
             box.setWindowTitle("NP Downloader")
-            box.setText("Des fichiers du même nom existent déjà dans ce dossier :\n" + "\n".join(existing))
-            b_replace = box.addButton("Remplacer", QMessageBox.AcceptRole)
-            b_keep = box.addButton("Garder les deux", QMessageBox.ActionRole)
-            box.addButton("Annuler", QMessageBox.RejectRole)
+            box.setText(tr("exists", files="\n".join(existing)))
+            b_replace = box.addButton(tr("replace"), QMessageBox.AcceptRole)
+            b_keep = box.addButton(tr("keep"), QMessageBox.ActionRole)
+            box.addButton(tr("cancel"), QMessageBox.RejectRole)
             box.exec_()
             if box.clickedButton() is b_keep:
                 replace = False
             elif box.clickedButton() is not b_replace:
-                self._log("Écriture annulée : les données téléchargées ne sont pas enregistrées.")
+                self._log(tr("write_cancelled"))
                 return
 
         def target_path(kind):
@@ -852,16 +958,16 @@ class NpDialog(QDialog):
                 core.write_daily_csv(main_path, records, params)
             else:
                 core.write_series_csv(main_path, records, params, "mois" if step == "mensuel" else "annee")
-                if any(p in core.SOMME_MENSUELLE for p in params):
-                    self._log("Pluie exprimée en mm par " + ("mois." if step == "mensuel" else "an."))
-            self._log(f"Fichier écrit : {main_path}")
+                if any(p in core.MOYENNE_JOURNALIERE or p == "precipitation_sum" for p in params):
+                    self._log(tr("rain_month" if step == "mensuel" else "rain_year"))
+            self._log(tr("written", path=main_path))
             to_load.append((main_path, title))
 
             if step == "quotidien" and self.chk_monthly.isChecked():
                 monthly_path = target_path("mensuel")
                 core.write_monthly_csv(monthly_path, core.monthly_summary(records, params), params)
-                self._log(f"Fichier écrit : {monthly_path}")
-                to_load.append((monthly_path, "NP mensuel"))
+                self._log(tr("written", path=monthly_path))
+                to_load.append((monthly_path, tr("layer_mensuel")))
 
             if self.chk_cells.isChecked():
                 cells_path = target_path("cellules")
@@ -871,26 +977,27 @@ class NpDialog(QDialog):
                 else:
                     summary = core.cell_summary_series(records, params, spec["lat_step"], spec["lon_step"], step)
                     core.write_cells_csv(cells_path, summary, params, "nb_mois" if step == "mensuel" else "nb_annees_donnees")
-                self._log(f"Fichier écrit : {cells_path}")
-                to_load.append((cells_path, "NP cellules"))
+                self._log(tr("written", path=cells_path))
+                to_load.append((cells_path, tr("layer_cells")))
                 if any(p in core.SOMME_MENSUELLE for p in params) and not any(r["nb_annees"] for r in summary):
-                    self._log("Aucune année complète : le cumul annuel de pluie n'est pas calculé.")
+                    self._log(tr("no_full_year"))
         except OSError as exc:
             QMessageBox.critical(
                 self, "NP Downloader",
-                f"Écriture impossible ({exc}). Si le fichier est ouvert dans Excel, ferme-le puis recommence.",
+                tr("write_error", error=exc),
             )
             return
 
         if self.chk_load.isChecked():
             for path, name in to_load:
-                self._load_csv(path, name)
+                # La couche des cellules est reconnue à son fichier, pas à son nom traduit.
+                self._load_csv(path, name, polygons=name == tr("layer_cells"))
 
-        message = f"{len(records)} lignes enregistrées dans {folder}."
+        message = tr("saved", n=len(records), folder=folder)
         if failures:
-            message += f" Cellules en échec : {', '.join(failures)}."
+            message += tr("failed_cells", cells=", ".join(failures))
         if self._cancel:
-            message += " Téléchargement arrêté avant la fin."
+            message += tr("stopped")
         self.iface.messageBar().pushSuccess("NP Downloader", message)
 
     @staticmethod
@@ -913,9 +1020,9 @@ class NpDialog(QDialog):
             n += 1
         return path
 
-    def _load_csv(self, path, name):
+    def _load_csv(self, path, name, polygons=False):
         sep, dec = core.csv_options()
-        geom = "&wktField=wkt" if name == "NP cellules" else "&xField=lon&yField=lat"
+        geom = "&wktField=wkt" if polygons else "&xField=lon&yField=lat"
         enc = lambda c: QUrl.toPercentEncoding(c).data().decode()
         # Deux écritures de l'URI : en clair, puis avec les séparateurs encodés.
         queries = [f"?type=csv&delimiter={sep}&decimalPoint={dec}", f"?type=csv&delimiter={enc(sep)}&decimalPoint={enc(dec)}"]
@@ -931,12 +1038,12 @@ class NpDialog(QDialog):
             detail = " " + layer.error().summary()
         except Exception:
             pass
-        self._log(f"Impossible de charger {path} dans QGIS (le fichier reste utilisable).{detail}")
+        self._log(tr("load_failed", path=path, detail=detail))
 
     def closeEvent(self, event):
         if self._running:
             event.ignore()
-            self._log("Un téléchargement est en cours : clique sur Arrêter d'abord.")
+            self._log(tr("running"))
             return
         self._remove_preview()
         super().closeEvent(event)

@@ -1,11 +1,11 @@
 [general]
 name=NP Downloader
 qgisMinimumVersion=3.30
-description=Télécharge les données climatiques NASA POWER et ERA5 (quotidien, mensuel, annuel).
+description=Download NASA POWER and ERA5 climate data (daily, monthly, annual). Interface en français et en anglais.
 version=1.0
 author=Seka Kouassi Stéphane
 email=
-about=Télécharge les données climatiques (NASA POWER, ERA5) au pas quotidien, mensuel ou annuel, pour une zone prise sur le canevas, une couche, un point ou une emprise. Un seul CSV pour toute la période, ajouté à QGIS.
+about=English and French interface. Download climate data (NASA POWER, ERA5) at daily, monthly or annual step for a map canvas, layer, point or extent; one CSV for the whole period, added to QGIS. Télécharge les données climatiques (NASA POWER, ERA5) au pas quotidien, mensuel ou annuel, pour une zone prise sur le canevas, une couche, un point ou une emprise. Un seul CSV pour toute la période, ajouté à QGIS.
 repository=https://github.com/steph20-seka/np-downloader
 homepage=https://github.com/steph20-seka/np-downloader
 tracker=https://github.com/steph20-seka/np-downloader/issues

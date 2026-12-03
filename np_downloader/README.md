@@ -13,6 +13,18 @@ Plugin QGIS (3.30 et plus) pour télécharger les données climatiques de NASA P
 Résultat : un seul CSV pour toute la période et toutes les cellules (colonne `id`), ajouté à QGIS.
 Le format du CSV se règle dans la fenêtre : « Excel français » (point-virgule, virgule décimale, directement lisible dans Excel) ou « QGIS / Python » (virgule, point décimal).
 
+## Langue / Language
+
+Bouton **Français / English** en haut à droite ; le choix est mémorisé. Les noms de fichiers et de colonnes
+restent les mêmes dans les deux langues. English: use the button at the top right of the window.
+
+## Variables NASA POWER
+
+42 variables (humidité et température du sol, eau, températures, humidité, vent, rayonnement, pression), unités de la communauté AG :
+rayonnement en MJ/m²/jour. NASA limite à 20 variables par requête : au-delà, le plugin en envoie plusieurs.
+Les directions du vent sont moyennées de façon circulaire.
+Aux pas mensuel et annuel, les « maximum » et « minimum » de NASA sont les extrêmes de la période.
+
 ## Limites
 
 - Résolution NASA POWER : 0,5° en latitude sur 0,625° en longitude (environ 55 km).

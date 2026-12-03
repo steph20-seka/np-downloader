@@ -2,7 +2,6 @@
 """
 NP Downloader : noyau de calcul, sans dépendance à QGIS.
 
-Version dérivée de « NASA Power Downloader » (Wise Kely, licence MIT).
 Bibliothèques : Python 3.9+ (bibliothèque standard uniquement : csv, json, math, urllib).
 
 Deux sources de données quotidiennes, toutes deux interrogées point par point :
@@ -23,58 +22,85 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+try:
+    from .i18n import tr
+except ImportError:       # exécution hors du paquet (tests)
+    from i18n import tr
+
 API_NASA = "https://power.larc.nasa.gov/api/temporal/daily/point"
 API_NASA_MONTHLY = "https://power.larc.nasa.gov/api/temporal/monthly/point"
 API_ERA5 = "https://archive-api.open-meteo.com/v1/archive"
 USER_AGENT = {"User-Agent": "NP-Downloader/1.1 (QGIS)"}
 NODATA = -999.0  # valeur « donnée absente » de NASA POWER
 
-# Pas de temps proposés : quotidien, mensuel, annuel.
-STEPS = [("quotidien", "Quotidien"), ("mensuel", "Mensuel"), ("annuel", "Annuel")]
+# Pas de temps proposés.
+STEPS = ["quotidien", "mensuel", "annuel"]
 
 # Paramètres cumulés par mois (somme) ; les autres sont moyennés.
-SOMME_MENSUELLE = {"PRECTOTCORR", "precipitation_sum"}
+SOMME_MENSUELLE = {"PRECTOTCORR", "EVLAND", "precipitation_sum", "FROST_DAYS"}
+# L'API mensuelle de NASA les donne en mm/jour : à multiplier par le nombre de jours.
+# FROST_DAYS y est déjà un total de jours.
+MOYENNE_JOURNALIERE = {"PRECTOTCORR", "EVLAND"}
+# Directions (degrés) : moyenne circulaire, jamais arithmétique (350° et 10° donnent 0°, pas 180°).
+DIRECTIONS = {"WD2M", "WD10M"}
+
+# L'API « point » de NASA POWER refuse plus de 20 paramètres par requête.
+NASA_MAX_PARAMS = 20
+
+# Paramètres NASA par groupe, dans l'ordre du Data Access Viewer.
+NASA_GROUPES = [
+    ("grp_soil", ["GWETTOP", "GWETROOT", "GWETPROF"]),
+    ("grp_water", ["PRECTOTCORR", "PW", "EVPTRNS", "EVLAND"]),
+    ("grp_temp", ["T2M", "T2M_MAX", "T2M_MIN", "T2M_RANGE", "T2MDEW", "T2MWET",
+                  "TS", "TS_MAX", "TS_MIN", "FROST_DAYS"]),
+    ("grp_humidity", ["RH2M", "QV2M"]),
+    ("grp_wind", ["WS2M", "WS2M_MAX", "WS2M_MIN", "WS2M_RANGE", "WD2M", "U2M", "V2M",
+                  "WS10M", "WS10M_MAX", "WS10M_MIN", "WD10M"]),
+    ("grp_radiation", ["ALLSKY_SFC_SW_DWN", "ALLSKY_SFC_LW_DWN", "ALLSKY_SFC_SW_UP", "ALLSKY_SRF_ALB"]),
+    ("grp_atmosphere", ["PS"]),
+    ("grp_soil_temp", ["TSURF", "TSOIL1", "TSOIL2", "TSOIL3", "TSOIL4", "TSOIL5", "TSOIL6"]),
+]
 
 SOURCES = {
     "nasa": {
-        "label": "NASA POWER (MERRA-2, environ 55 km)",
         "fichier": "NASA_POWER",
         "lat_step": 0.5,
         "lon_step": 0.625,
         "max_cells": 100,
         # Aux pas mensuel et annuel, chaque requête est très légère : on accepte plus de cellules.
         "max_cells_series": 400,
-        # (code, libellé affiché, coché par défaut)
-        "parametres": [
-            ("PRECTOTCORR", "Précipitations corrigées (mm/jour)", True),
-            ("T2M", "Température moyenne à 2 m (°C)", True),
-            ("T2M_MAX", "Température maximale à 2 m (°C)", False),
-            ("T2M_MIN", "Température minimale à 2 m (°C)", False),
-            ("RH2M", "Humidité relative à 2 m (%)", False),
-            ("WS2M", "Vitesse du vent à 2 m (m/s)", False),
-            ("ALLSKY_SFC_SW_DWN", "Rayonnement solaire descendant (kWh/m²/jour)", False),
-        ],
+        # (clé du groupe, codes) ; coches par défaut dans "defaut"
+        "groupes": NASA_GROUPES,
+        "defaut": {"PRECTOTCORR", "T2M"},
     },
     "era5": {
-        "label": "ERA5 via Open-Meteo (environ 28 km)",
         "fichier": "ERA5",
         "lat_step": 0.25,
         "lon_step": 0.25,
         # Le quota gratuit d'Open-Meteo compte chaque longue requête pour plusieurs appels.
         "max_cells": 60,
-        "parametres": [
-            ("precipitation_sum", "Précipitations (mm/jour)", True),
-            ("temperature_2m_mean", "Température moyenne à 2 m (°C)", True),
-            ("temperature_2m_max", "Température maximale à 2 m (°C)", False),
-            ("temperature_2m_min", "Température minimale à 2 m (°C)", False),
-            ("wind_speed_10m_max", "Vent maximal à 10 m (km/h)", False),
-            ("shortwave_radiation_sum", "Rayonnement solaire (MJ/m²/jour)", False),
-        ],
+        "groupes": [(None, ["precipitation_sum", "temperature_2m_mean", "temperature_2m_max",
+                            "temperature_2m_min", "wind_speed_10m_max", "shortwave_radiation_sum"])],
+        "defaut": {"precipitation_sum", "temperature_2m_mean"},
     },
 }
 
 # Paramètres moyennés sur la période pour la couche des cellules.
 TEMPERATURE_MOYENNE = {"T2M", "temperature_2m_mean"}
+
+
+def mean_value(p, values):
+    """Moyenne d'une série : circulaire (vectorielle) pour les directions, arithmétique sinon.
+
+    Retourne None si les directions s'annulent (aucune direction dominante).
+    """
+    if p not in DIRECTIONS:
+        return round(sum(values) / len(values), 2)
+    x = sum(math.cos(math.radians(v)) for v in values)
+    y = sum(math.sin(math.radians(v)) for v in values)
+    if math.hypot(x, y) / len(values) < 1e-6:
+        return None
+    return round(math.degrees(math.atan2(y, x)) % 360, 2) % 360
 
 
 class PowerError(Exception):
@@ -89,7 +115,7 @@ def grid_cells(west, south, east, north, lat_step, lon_step):
     Retourne une liste de (lon, lat).
     """
     if not (north > south and east > west):
-        raise PowerError("L'emprise est invalide (nord > sud et est > ouest requis).")
+        raise PowerError(tr("bad_extent"))
     kmin = math.floor((south - lat_step / 2 + 90.0) / lat_step) + 1
     kmax = math.ceil((north + lat_step / 2 + 90.0) / lat_step) - 1
     jmin = math.floor((west - lon_step / 2 + 180.0) / lon_step) + 1
@@ -169,7 +195,7 @@ def parse_nasa(payload, params):
     try:
         series = payload["properties"]["parameter"]
     except (KeyError, TypeError):
-        raise PowerError("Réponse inattendue de NASA POWER (pas de données).")
+        raise PowerError(tr("bad_nasa"))
     dates = set()
     for p in params:
         dates.update(series.get(p, {}).keys())
@@ -189,7 +215,7 @@ def parse_era5(payload, params):
         daily = payload["daily"]
         days = daily["time"]
     except (KeyError, TypeError):
-        raise PowerError("Réponse inattendue d'Open-Meteo (pas de données).")
+        raise PowerError(tr("bad_era5"))
     rows = []
     for i, day in enumerate(days):
         row = {"date": day}
@@ -201,7 +227,7 @@ def parse_era5(payload, params):
     # Une variable entièrement vide ne doit jamais passer en silence.
     for p in params:
         if rows and all(r[p] is None for r in rows):
-            raise PowerError(f"Open-Meteo ne fournit aucune valeur pour {p} sur cette période.")
+            raise PowerError(tr("era5_empty", p=p))
     return rows
 
 
@@ -225,13 +251,35 @@ def _get_json(url, timeout=120, retries=2):
             if attempt < retries:
                 time.sleep(3 * (attempt + 1))
                 continue
-            raise PowerError(f"Connexion impossible : {exc}") from exc
+            raise PowerError(tr("no_connection", error=exc)) from exc
         except ValueError as exc:
-            raise PowerError("Réponse illisible du serveur.") from exc
+            raise PowerError(tr("unreadable")) from exc
+
+
+def chunks(params, size=NASA_MAX_PARAMS):
+    """Découpe la liste des paramètres en lots acceptés par l'API."""
+    params = list(params)
+    return [params[i:i + size] for i in range(0, len(params), size)]
+
+
+def _nasa_series(urls, timeout, retries):
+    """Interroge chaque URL et réunit les séries {paramètre: {date: valeur}}."""
+    series = {}
+    for url in urls:
+        payload = _get_json(url, timeout, retries)
+        try:
+            series.update(payload["properties"]["parameter"])
+        except (KeyError, TypeError):
+            raise PowerError(tr("bad_nasa"))
+    return series
 
 
 def fetch_point(source, lon, lat, start, end, params, timeout=120, retries=2):
     """Télécharge la série quotidienne d'un point."""
+    if source == "nasa":
+        urls = [build_url(source, lon, lat, start, end, lot) for lot in chunks(params)]
+        series = _nasa_series(urls, timeout, retries)
+        return parse_nasa({"properties": {"parameter": series}}, params)
     payload = _get_json(build_url(source, lon, lat, start, end, params), timeout, retries)
     return PARSERS[source](payload, params)
 
@@ -244,19 +292,18 @@ def fetch_nasa_series(lon, lat, start, end, params, step, timeout=120, retries=2
     Les mois sont retenus dans [start, end] ; une année n'est retenue que si elle tient
     entièrement dans la période. start et end au format AAAAMMJJ.
     """
-    query = urllib.parse.urlencode(
-        {
-            "parameters": ",".join(params), "community": "AG",
-            "longitude": f"{lon:.4f}", "latitude": f"{lat:.4f}",
-            "start": start[:4], "end": end[:4], "format": "JSON",
-        },
-        safe=",",
-    )
-    payload = _get_json(f"{API_NASA_MONTHLY}?{query}", timeout, retries)
-    try:
-        series = payload["properties"]["parameter"]
-    except (KeyError, TypeError):
-        raise PowerError("Réponse inattendue de NASA POWER (pas de données).")
+    urls = []
+    for lot in chunks(params):
+        query = urllib.parse.urlencode(
+            {
+                "parameters": ",".join(lot), "community": "AG",
+                "longitude": f"{lon:.4f}", "latitude": f"{lat:.4f}",
+                "start": start[:4], "end": end[:4], "format": "JSON",
+            },
+            safe=",",
+        )
+        urls.append(f"{API_NASA_MONTHLY}?{query}")
+    series = _nasa_series(urls, timeout, retries)
     keys = set()
     for p in params:
         keys.update(series.get(p, {}).keys())
@@ -277,7 +324,7 @@ def fetch_nasa_series(lon, lat, start, end, params, step, timeout=120, retries=2
             if value is None or float(value) == NODATA:
                 row[p] = None
             else:
-                row[p] = round(float(value) * days, 2) if p in SOMME_MENSUELLE else float(value)
+                row[p] = round(float(value) * days, 2) if p in MOYENNE_JOURNALIERE else float(value)
         if any(row[p] is not None for p in params):
             rows.append(row)
     return rows
@@ -306,7 +353,7 @@ def aggregate_daily(rows, params, step):
             elif p in SOMME_MENSUELLE:
                 row[p] = round(sum(values) / len(values) * days, 2)
             else:
-                row[p] = round(sum(values) / len(values), 2)
+                row[p] = mean_value(p, values)
         if any(row[p] is not None for p in params):
             out.append(row)
     return out
@@ -385,7 +432,7 @@ def monthly_summary(records, params):
             elif p in SOMME_MENSUELLE:
                 rec[col] = round(sum(values), 2)
             else:
-                rec[col] = round(sum(values) / len(values), 2)
+                rec[col] = mean_value(p, values)
         out.append(rec)
     return out
 
@@ -442,7 +489,7 @@ def cell_summary(records, params, lat_step, lon_step):
                 rec[col], rec["nb_annees"] = annual_total(items, p)
                 continue
             values = [r[p] for r in items if r[p] is not None]
-            rec[col] = round(sum(values) / len(values), 2) if values else None
+            rec[col] = mean_value(p, values) if values else None
         out.append(rec)
     return out
 
@@ -496,6 +543,6 @@ def cell_summary_series(records, params, lat_step, lon_step, step):
                 rec[col] = round(sum(totals) / len(totals), 1) if totals else None
                 rec["nb_annees"] = len(totals)
             else:
-                rec[col] = round(sum(values) / len(values), 2) if values else None
+                rec[col] = mean_value(p, values) if values else None
         out.append(rec)
     return out
