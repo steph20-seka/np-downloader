@@ -19,21 +19,23 @@ import os
 
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeature,
-    QgsFillSymbol, QgsGeometry, QgsMapLayerProxyModel, QgsProject,
-    QgsRectangle, QgsSingleSymbolRenderer, QgsVectorLayer,
+    QgsGeometry, QgsMapLayerProxyModel, QgsProject,
+    QgsMapLayer, QgsRectangle, QgsVectorLayer, QgsWkbTypes,
 )
-from qgis.gui import QgsFileWidget, QgsMapLayerComboBox
+from qgis.gui import QgsFileWidget, QgsMapLayerComboBox, QgsRubberBand
 import time
 
-from qgis.PyQt.QtCore import QDate, QSettings, QThread, QUrl, Qt, pyqtSignal
+from qgis.PyQt.QtCore import QDate, QSettings, QThread, QTimer, Qt, pyqtSignal
+from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from . import gis_export
 from . import power_core as core
-from .i18n import language, param_label, set_language, tr
+from .i18n import field, language, param_label, set_language, tr
 
 WGS84 = QgsCoordinateReferenceSystem("EPSG:4326")
 DEFAULT_SOURCE = "nasa"
@@ -108,27 +110,48 @@ class Telechargeur(QThread):
                 raise
 
     def _obtenir(self, lon, lat):
-        """Lignes d'une cellule au pas choisi : NASA a une API mensuelle, ERA5 est agrégé depuis le quotidien."""
-        if self.step == "quotidien":
-            return core.fetch_point(self.source, lon, lat, self.start_s, self.end_s, self.params)
-        if self.source == "nasa":
-            return core.fetch_nasa_series(lon, lat, self.start_s, self.end_s, self.params, self.step)
-        rows = core.fetch_point(self.source, lon, lat, self.start_s, self.end_s, self.params)
-        return core.aggregate_daily(rows, self.params, self.step)
+        """(lignes au pas choisi, bilan annuel) d'une cellule.
+
+        NASA a une API mensuelle qui donne aussi les années ; ERA5 est agrégé depuis le quotidien.
+        """
+        if self.source == "nasa" and self.step != "quotidien":
+            if self.step == "annuel":
+                return core.fetch_nasa_series(lon, lat, self.start_s, self.end_s, self.params, "annuel"), []
+            return core.fetch_nasa_monthly_and_annual(lon, lat, self.start_s, self.end_s, self.params)
+        daily = core.fetch_point(self.source, lon, lat, self.start_s, self.end_s, self.params)
+        rows = daily if self.step == "quotidien" else core.aggregate_daily(daily, self.params, self.step)
+        years = [] if self.step == "annuel" else core.aggregate_daily(daily, self.params, "annuel")
+        return rows, years
+
+    def _extrait(self, lon, lat, start):
+        """Quelques jours (ou un mois) de données à partir de start (AAAAMMJJ)."""
+        if self.step != "quotidien" and self.source == "nasa":
+            return self._requete(lambda: core.fetch_nasa_series(lon, lat, start, start, self.params, "mensuel"))
+        debut = QDate.fromString(start, "yyyyMMdd")
+        fin = min(debut.addDays(4), QDate.fromString(self.end_s, "yyyyMMdd")).toString("yyyyMMdd")
+        return self._requete(lambda: core.fetch_point(self.source, lon, lat, start, fin, self.params))
 
     def _sonde(self):
-        """Un court extrait de la première cellule : chaque variable cochée doit contenir des valeurs."""
+        """Vérifie sur la première cellule que chaque variable cochée contient des valeurs.
+
+        Une variable vide au début mais présente à la fin de la période (série qui commence plus
+        tard chez NASA) ne bloque pas le téléchargement : elle est signalée et reste vide avant.
+        Seule une variable vide au début et à la fin arrête tout.
+        """
         lon, lat = self.cells[0]
-        debut = QDate.fromString(self.start_s, "yyyyMMdd")
-        fin = min(debut.addDays(4), QDate.fromString(self.end_s, "yyyyMMdd")).toString("yyyyMMdd")
         self.message.emit(tr("probing"))
-        if self.step != "quotidien" and self.source == "nasa":
-            rows = self._requete(lambda: core.fetch_nasa_series(lon, lat, self.start_s, self.start_s, self.params, "mensuel"))
-        else:
-            rows = self._requete(lambda: core.fetch_point(self.source, lon, lat, self.start_s, fin, self.params))
+        rows = self._extrait(lon, lat, self.start_s)
         vides = [p for p in self.params if not any(r.get(p) is not None for r in rows)]
         if vides:
-            raise core.PowerError(tr("probe_empty", vars=", ".join(vides)))
+            fin = QDate.fromString(self.end_s, "yyyyMMdd")
+            dernier = QDate(fin.year(), fin.month(), 1).toString("yyyyMMdd")
+            rows_fin = self._extrait(lon, lat, dernier)
+            tardives = [p for p in vides if any(r.get(p) is not None for r in rows_fin)]
+            absentes = [p for p in vides if p not in tardives]
+            if absentes:
+                raise core.PowerError(tr("probe_empty", vars=", ".join(absentes)))
+            self.message.emit(tr("probe_late", vars=", ".join(tardives)))
+            return
         self.message.emit(tr("probe_ok"))
 
     def run(self):
@@ -153,7 +176,7 @@ class Telechargeur(QThread):
                 self.message.emit(tr("cell_failed", error=exc))
             else:
                 self.done[i] = rows
-                self.message.emit(tr("received", n=len(rows), unit=tr("unit_" + self.step)))
+                self.message.emit(tr("received", n=len(rows[0]), unit=tr("unit_" + self.step)))
             self.avancement.emit(int(i / total * 100))
 
 
@@ -167,7 +190,13 @@ class NpDialog(QDialog):
         self._cancel = False
         self._job_key, self._done, self._job, self._failed, self._worker = None, {}, None, [], None
         self._running = False
-        self._preview_id = None
+        self._preview = None          # rectangle temporaire de la zone d'étude
+        self._applying_period = False
+        # Message d'attente quand le serveur ne répond pas depuis un moment.
+        self._silence = 0
+        self._wait_timer = QTimer(self)
+        self._wait_timer.setInterval(15000)
+        self._wait_timer.timeout.connect(self._on_waiting)
         self._texts = []              # (fonction d'écriture, clé de texte)
         self._bbox = None             # dernière emprise validée
         # Langue mémorisée ; à défaut, celle de l'interface de QGIS.
@@ -192,7 +221,8 @@ class NpDialog(QDialog):
         for setter, key in self._texts:
             setter(tr(key))
         for combo, prefix in ((self.cb_source, "src_"), (self.cb_step, "step_"),
-                              (self.cb_preset, "preset_"), (self.cb_format, "fmt_")):
+                              (self.cb_preset, "preset_"), (self.cb_format, "fmt_"),
+                              (self.cb_gis, "gis_"), (self.cb_org, "org_")):
             for i in range(combo.count()):
                 combo.setItemText(i, tr(f"{prefix}{combo.itemData(i)}"))
         for combo in (self.cb_start_month, self.cb_end_month):
@@ -204,9 +234,6 @@ class NpDialog(QDialog):
             label.setText(tr(key))
         self._fit_params()
         self._show_info()
-        layer = QgsProject.instance().mapLayer(self._preview_id) if self._preview_id else None
-        if layer is not None:
-            layer.setName(tr("preview"))
 
     def _on_language(self, button):
         set_language(button.property("langue"))
@@ -286,7 +313,7 @@ class NpDialog(QDialog):
         # --- colonne du centre : page de saisie + coordonnées retenues
         center = QVBoxLayout()
         self.stack = QStackedWidget()
-        self.stack.setMinimumSize(290, 190)
+        self.stack.setMinimumSize(290, 170)
         self.stack.addWidget(self._page_canvas())
         self.stack.addWidget(self._page_layer())
         self.stack.addWidget(self._page_point())
@@ -303,7 +330,7 @@ class NpDialog(QDialog):
         self.lbl_cells = QLabel("")
         self.lbl_cells.setWordWrap(True)
         self.lbl_bbox.setWordWrap(True)
-        info.setMinimumHeight(120)
+        info.setMinimumHeight(90)
         info_layout.addWidget(title)
         info_layout.addWidget(self.lbl_bbox)
         info_layout.addWidget(self.lbl_cells)
@@ -318,7 +345,7 @@ class NpDialog(QDialog):
         vars_layout = QVBoxLayout(box)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumHeight(190)
+        scroll.setMinimumHeight(120)
         scroll.setFrameShape(QFrame.NoFrame)
         inner = QWidget()
         self.param_layout = QVBoxLayout(inner)
@@ -361,9 +388,9 @@ class NpDialog(QDialog):
         self.chk_monthly = QCheckBox()
         self._t(self.chk_monthly.setText, "chk_monthly")
         self.chk_monthly.setChecked(True)
-        self.chk_cells = QCheckBox()
-        self._t(self.chk_cells.setText, "chk_cells")
-        self.chk_cells.setChecked(True)
+        self.chk_annual = QCheckBox()
+        self._t(self.chk_annual.setText, "chk_annual")
+        self.chk_annual.setChecked(True)
         self.chk_load = QCheckBox()
         self._t(self.chk_load.setText, "chk_load")
         self.chk_load.setChecked(True)
@@ -372,8 +399,19 @@ class NpDialog(QDialog):
         out_layout.addWidget(lbl, 0, 0)
         out_layout.addWidget(self.fw_dir, 0, 1, 1, 3)
         out_layout.addWidget(self.chk_monthly, 1, 1)
-        out_layout.addWidget(self.chk_cells, 1, 2)
+        out_layout.addWidget(self.chk_annual, 1, 2)
         out_layout.addWidget(self.chk_load, 1, 3)
+        self.cb_gis = QComboBox()
+        for code in ("gpkg", "shp"):
+            self.cb_gis.addItem(tr("gis_" + code), code)
+        self.cb_org = QComboBox()
+        for code in ("empile", "separe"):
+            self.cb_org.addItem(tr("org_" + code), code)
+        lbl = QLabel()
+        self._t(lbl.setText, "gis_format")
+        out_layout.addWidget(lbl, 3, 0)
+        out_layout.addWidget(self.cb_gis, 3, 1)
+        out_layout.addWidget(self.cb_org, 3, 2, 1, 2)
         self.cb_format = QComboBox()
         self.cb_format.addItem(tr("fmt_excel"), "excel")
         self.cb_format.addItem(tr("fmt_qgis"), "qgis")
@@ -387,7 +425,7 @@ class NpDialog(QDialog):
         self.progress.setValue(0)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(90)
+        self.log.setMaximumHeight(55)
         footer.addWidget(self.progress)
         footer.addWidget(self.log)
 
@@ -414,6 +452,11 @@ class NpDialog(QDialog):
         self.btn_stop.clicked.connect(self._on_stop)
         self.btn_close.clicked.connect(self.close)
         self.cb_preset.currentIndexChanged.connect(self._on_preset)
+        # Une date modifiée à la main : le raccourci affiché ne serait plus vrai.
+        for widget in (self.cb_start_month, self.cb_end_month):
+            widget.currentIndexChanged.connect(self._clear_preset)
+        for widget in (self.sp_start_year, self.sp_end_year):
+            widget.valueChanged.connect(self._clear_preset)
         self.cb_step.currentIndexChanged.connect(self._on_step)
         self._load_settings()
 
@@ -442,15 +485,25 @@ class NpDialog(QDialog):
         return start, end.addMonths(1).addDays(-1)
 
     def _on_preset(self, *_):
+        """Applique le raccourci choisi, qui reste affiché dans la liste."""
         years = self.cb_preset.currentData()
         if not years:
             return
         last = QDate.currentDate().year() - 1       # dernière année civile complète
-        self.sp_start_year.setValue(last - years + 1)
-        self.cb_start_month.setCurrentIndex(0)
-        self.sp_end_year.setValue(last)
-        self.cb_end_month.setCurrentIndex(11)
-        self.cb_preset.setCurrentIndex(0)
+        self._set_period(last - years + 1, 0, last, 11)
+
+    def _set_period(self, start_year, start_month, end_year, end_month):
+        """Écrit la période sans effacer le raccourci affiché."""
+        self._applying_period = True
+        self.sp_start_year.setValue(start_year)
+        self.cb_start_month.setCurrentIndex(start_month)
+        self.sp_end_year.setValue(end_year)
+        self.cb_end_month.setCurrentIndex(end_month)
+        self._applying_period = False
+
+    def _clear_preset(self, *_):
+        if not self._applying_period:
+            self.cb_preset.setCurrentIndex(0)
 
     def _on_step(self, *_):
         # Le résumé mensuel n'a de sens qu'avec le pas quotidien.
@@ -470,6 +523,12 @@ class NpDialog(QDialog):
         step = self.cb_step.findData(s.value("pas", "quotidien"))
         if step >= 0:
             self.cb_step.setCurrentIndex(step)
+        period = str(s.value("periode", "") or "").split(",")
+        if len(period) == 4 and all(v.isdigit() for v in period):
+            self._set_period(*(int(v) for v in period))
+        preset = self.cb_preset.findData(int(s.value("raccourci", 0) or 0))
+        if preset > 0:
+            self.cb_preset.setCurrentIndex(preset)    # recalcule les années du raccourci
         source = s.value("source", DEFAULT_SOURCE)
         index = self.cb_source.findData(source)
         if index >= 0 and index != self.cb_source.currentIndex():
@@ -479,7 +538,11 @@ class NpDialog(QDialog):
             wanted = set(str(saved).split(","))
             for code, cb in self.param_checks.items():
                 cb.setChecked(code in wanted)
-        for key, widget in (("mensuel", self.chk_monthly), ("cellules", self.chk_cells),
+        for key, combo in (("couches", self.cb_gis), ("organisation", self.cb_org)):
+            index = combo.findData(s.value(key, ""))
+            if index >= 0:
+                combo.setCurrentIndex(index)
+        for key, widget in (("mensuel", self.chk_monthly), ("bilan_annuel", self.chk_annual),
                             ("ajouter", self.chk_load)):
             value = s.value(key, None)
             if value is not None:
@@ -491,9 +554,15 @@ class NpDialog(QDialog):
         s.setValue("source", self._source)
         s.setValue(f"variables_{self._source}", ",".join(params))
         s.setValue("pas", self.cb_step.currentData())
+        s.setValue("periode", ",".join(str(v) for v in (
+            self.sp_start_year.value(), self.cb_start_month.currentIndex(),
+            self.sp_end_year.value(), self.cb_end_month.currentIndex())))
+        s.setValue("raccourci", self.cb_preset.currentData() or 0)
         s.setValue("format", self.cb_format.currentData())
         s.setValue("mensuel", self.chk_monthly.isChecked())
-        s.setValue("cellules", self.chk_cells.isChecked())
+        s.setValue("bilan_annuel", self.chk_annual.isChecked())
+        s.setValue("couches", self.cb_gis.currentData())
+        s.setValue("organisation", self.cb_org.currentData())
         s.setValue("ajouter", self.chk_load.isChecked())
 
     # --- pages de saisie
@@ -767,44 +836,36 @@ class NpDialog(QDialog):
         self.lbl_cells.setText(tr("cells_info", n=len(self._cells)))
 
     def _show_preview(self, cells, bbox, zoom=True):
+        """Rectangle temporaire de la zone d'étude : dessiné sur le canevas, sans créer de couche."""
         self._remove_preview()
-        layer = QgsVectorLayer("Polygon?crs=EPSG:4326&field=id:string", tr("preview"), "memory")
-        features = []
-        for i, (lon, lat) in enumerate(cells, start=1):
-            feature = QgsFeature(layer.fields())
-            feature.setAttributes([f"C{i:02d}"])
-            feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(*core.cell_rect(lon, lat, *self._steps()))))
-            features.append(feature)
-        layer.dataProvider().addFeatures(features)
-        layer.updateExtents()
-        symbol = QgsFillSymbol.createSimple(
-            {"color": "252,61,33,45", "outline_color": "252,61,33", "outline_width": "0.7"}
-        )
-        # Rendu remplacé en entier (jamais modifié en place) : évite les objets Qt périmés.
-        layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-        QgsProject.instance().addMapLayer(layer, False)
-        QgsProject.instance().layerTreeRoot().insertLayer(0, layer)  # au-dessus de tout
-        self._preview_id = layer.id()
+        west, south, east, north = bbox
+        if west == east and south == north:   # point : on montre sa cellule de la grille
+            west, south, east, north = core.cell_rect(*cells[0], *self._steps())
+        rect = QgsRectangle(west, south, east, north)
+        canvas = self.iface.mapCanvas()
+        band = QgsRubberBand(canvas, QgsWkbTypes.PolygonGeometry)
+        band.setStrokeColor(QColor(156, 107, 78))
+        band.setFillColor(QColor(156, 107, 78, 35))
+        band.setWidth(2)
+        band.setToGeometry(QgsGeometry.fromRect(rect), WGS84)
+        self._preview = band
         if not zoom:
             return
 
         # Zoom : l'emprise en degrés est reprojetée dans le système de la carte.
-        rect = QgsRectangle(bbox[0], bbox[1], bbox[2], bbox[3])
-        rect.combineExtentWith(layer.extent())
-        margin = max(rect.width(), rect.height()) * 0.25
-        rect.grow(margin if margin > 0 else 0.5)
-        canvas = self.iface.mapCanvas()
+        view = QgsRectangle(rect)
+        view.grow(max(rect.width(), rect.height()) * 0.25)
         transform = QgsCoordinateTransform(
             WGS84, canvas.mapSettings().destinationCrs(),
             QgsProject.instance().transformContext(),
         )
-        canvas.setExtent(transform.transformBoundingBox(rect))
+        canvas.setExtent(transform.transformBoundingBox(view))
         canvas.refresh()
 
     def _remove_preview(self, *_):
-        if self._preview_id and QgsProject.instance().mapLayer(self._preview_id):
-            QgsProject.instance().removeMapLayer(self._preview_id)
-        self._preview_id = None
+        if self._preview is not None:
+            self.iface.mapCanvas().scene().removeItem(self._preview)
+            self._preview = None
 
     # ------------------------------------------------------------------ téléchargement
     def _on_stop(self):
@@ -822,8 +883,8 @@ class NpDialog(QDialog):
 
     def _on_download(self):
         try:
-            # Recalcul à partir de la source choisie ; le téléchargement ne touche jamais à la carte.
-            cells, _bbox = self._compute_cells()
+            # Recalcul à partir de la source choisie ; le téléchargement ne déplace jamais la carte.
+            cells, bbox = self._compute_cells()
             self._cells = cells
             params = [c for c, cb in self.param_checks.items() if cb.isChecked()]
             if not params:
@@ -863,17 +924,30 @@ class NpDialog(QDialog):
                      "spec": spec, "cells": cells, "step": step}
         self.progress.setValue(0)
         self._cancel = False
+        self._show_preview(cells, bbox, zoom=False)   # effacé dès la fin du téléchargement
         self._set_running(True)
 
         self._worker = Telechargeur(source, cells, self._done, params, start_s, end_s, step, self)
         self._worker.message.connect(self._log)
+        self._worker.message.connect(self._restart_wait)
+        self._restart_wait()
         self._worker.avancement.connect(self.progress.setValue)
         self._worker.finished.connect(self._on_worker_done)
         self._worker.start()
 
+    def _restart_wait(self, *_):
+        self._silence = 0
+        self._wait_timer.start()
+
+    def _on_waiting(self):
+        self._silence += self._wait_timer.interval() // 1000
+        self._log(tr("waiting", s=self._silence))
+
     def _on_worker_done(self):
+        self._wait_timer.stop()
         worker = self._worker
         self._set_running(False)
+        self._remove_preview()
         if worker.erreur_fatale:
             self._job_key, self._done = None, {}
             QMessageBox.critical(self, "NP Downloader", worker.erreur_fatale)
@@ -904,35 +978,76 @@ class NpDialog(QDialog):
         folder, params, spec = job["folder"], job["params"], job["spec"]
         start_s, end_s = job["start_s"], job["end_s"]
         failures = [f"C{i:02d}" for i in self._failed]
-        records = []
+        records, years = [], []
         for i in sorted(self._done):
             lon, lat = job["cells"][i - 1]
-            for r in self._done[i]:
-                row = dict(r)
-                row.update({"id": f"C{i:02d}", "lon": lon, "lat": lat})
-                records.append(row)
+            for source_rows, target in zip(self._done[i], (records, years)):
+                for r in source_rows:
+                    row = dict(r)
+                    row.update({"id": f"C{i:02d}", "lon": lon, "lat": lat})
+                    target.append(row)
         if len(self._done) == len(job["cells"]):
             self._job_key, self._done = None, {}   # téléchargement complet : rien à reprendre
 
-        # Un seul fichier pour toute la période et toutes les cellules, dans un seul dossier.
+        # Tout dans un seul dossier ; un fichier couvre toute la période et tous les points.
+        # Noms de fichiers, de couches et de colonnes dans la langue choisie.
         step = job["step"]
         core.set_format(self.cb_format.currentData())
+        gis, separate = self.cb_gis.currentData(), self.cb_org.currentData() == "separe"
         tag = f"{start_s}_{end_s}"
         prefix = spec["fichier"]
-        title = tr("layer_" + step)
-        kinds = [step]
+
+        # niveaux de sortie : (pas, lignes, résumé calculé ?)
+        levels = [(step, records, False)]
         if step == "quotidien" and self.chk_monthly.isChecked():
-            kinds.append("mensuel")
-        if self.chk_cells.isChecked():
-            kinds.append("cellules")
-        # Noms de fichiers et de colonnes identiques dans les deux langues (chaînes de traitement stables).
-        names = {kind: f"{prefix}_{kind}_{tag}.csv" for kind in kinds}
+            levels.append(("mensuel", core.monthly_summary(records, params), True))
+        if step != "annuel" and self.chk_annual.isChecked():
+            if years:
+                levels.append(("annuel", years, True))
+            else:
+                self._log(tr("no_full_year"))
+
+        # couches SIG : (niveau, nom de couche, table)
+        layers = []
+        for level, rows, summary in levels:
+            for group in ([[p] for p in params] if separate else [params]):
+                name = f"{field(group[0]) if separate else field('toutes')}_{field('historique')}_{field(level)}"
+                layers.append((level, name, core.table(rows, group, level, summary)))
+
+        # Table pour l'interpolation : un point par emplacement, une couche par variable.
+        annual = records if step == "annuel" else years
+        wide = None
+        if annual and (step == "annuel" or self.chk_annual.isChecked()):
+            wide = core.interpolation_table(annual, params)
+            split = separate
+            if not split and gis == "shp" and len(wide[0]) > 250:
+                split = True
+                self._log(tr("shp_too_wide"))
+            if split:
+                for p in params:
+                    layers.append(("carte", f"{field(p)}_{field('carte')}", core.interpolation_table(annual, [p])))
+            else:
+                name = field(params[0]) if len(params) == 1 else field("toutes")
+                layers.append(("carte", f"{name}_{field('carte')}", wide))
+        for cell_id, year, value, median in core.suspect_rain(annual, params):
+            self._log(tr("suspect_rain", year=year, id=cell_id, value=round(value), median=round(median)))
+
+        names = {("csv", level): f"{prefix}_{field('historique')}_{field(level)}_{tag}.csv"
+                 for level, _r, _s in levels}
+        if wide:
+            names["wide"] = f"{prefix}_{field('carte')}_{tag}.csv"
+        if gis == "gpkg":
+            names["gpkg"] = f"{prefix}_{field(step)}_{tag}.gpkg"
+        else:
+            for _level, name, _table in layers:
+                names[("shp", name)] = f"{prefix}_{name}_{tag}.shp"
         existing = [n for n in names.values() if os.path.exists(os.path.join(folder, n))]
         replace = True
         if existing:
             box = QMessageBox(self)
             box.setWindowTitle("NP Downloader")
-            box.setText(tr("exists", files="\n".join(existing)))
+            shown = existing[:10] + (["..."] if len(existing) > 10 else [])
+            box.setText(tr("exists", files="\n".join(shown)))
             b_replace = box.addButton(tr("replace"), QMessageBox.AcceptRole)
             b_keep = box.addButton(tr("keep"), QMessageBox.ActionRole)
             box.addButton(tr("cancel"), QMessageBox.RejectRole)
@@ -943,44 +1058,55 @@ class NpDialog(QDialog):
                 self._log(tr("write_cancelled"))
                 return
 
-        def target_path(kind):
-            name = names[kind]
+        def target_path(key):
+            name = names[key]
             if replace:
                 path = os.path.join(folder, name)
                 self._release_layers(path)
                 return path
             return self._free_path(folder, name)
 
+        if replace:
+            for name in existing:
+                self._release_layers(os.path.join(folder, name))
+            self._remove_empty_groups()
+        to_load = []   # (niveau, nom de couche, source OGR, table)
         try:
-            to_load = []
-            main_path = target_path(step)
-            if step == "quotidien":
-                core.write_daily_csv(main_path, records, params)
-            else:
-                core.write_series_csv(main_path, records, params, "mois" if step == "mensuel" else "annee")
-                if any(p in core.MOYENNE_JOURNALIERE or p == "precipitation_sum" for p in params):
-                    self._log(tr("rain_month" if step == "mensuel" else "rain_year"))
-            self._log(tr("written", path=main_path))
-            to_load.append((main_path, title))
-
-            if step == "quotidien" and self.chk_monthly.isChecked():
-                monthly_path = target_path("mensuel")
-                core.write_monthly_csv(monthly_path, core.monthly_summary(records, params), params)
-                self._log(tr("written", path=monthly_path))
-                to_load.append((monthly_path, tr("layer_mensuel")))
-
-            if self.chk_cells.isChecked():
-                cells_path = target_path("cellules")
-                if step == "quotidien":
-                    summary = core.cell_summary(records, params, spec["lat_step"], spec["lon_step"])
-                    core.write_cells_csv(cells_path, summary, params)
+            # Le CSV est toujours produit, pour travailler dans Excel.
+            for level, rows, summary in levels:
+                path = target_path(("csv", level))
+                if not summary and level == "quotidien":
+                    core.write_daily_csv(path, rows, params)
+                elif not summary:
+                    core.write_series_csv(path, rows, params, "mois" if level == "mensuel" else "annee")
+                elif level == "mensuel":
+                    core.write_monthly_csv(path, rows, params)
                 else:
-                    summary = core.cell_summary_series(records, params, spec["lat_step"], spec["lon_step"], step)
-                    core.write_cells_csv(cells_path, summary, params, "nb_mois" if step == "mensuel" else "nb_annees_donnees")
-                self._log(tr("written", path=cells_path))
-                to_load.append((cells_path, tr("layer_cells")))
-                if any(p in core.SOMME_MENSUELLE for p in params) and not any(r["nb_annees"] for r in summary):
-                    self._log(tr("no_full_year"))
+                    core.write_annual_csv(path, rows, params)
+                self._log(tr("written", path=path))
+            if wide:
+                path = target_path("wide")
+                core.write_table_csv(path, wide)
+                self._log(tr("written", path=path))
+            if step != "quotidien" and any(p in core.MOYENNE_JOURNALIERE or p == "precipitation_sum" for p in params):
+                self._log(tr("rain_month" if step == "mensuel" else "rain_year"))
+
+            self._log(tr("writing_gis"))
+            QApplication.processEvents()
+            if gis == "gpkg":
+                path = target_path("gpkg")
+                gis_export.write_gpkg(path, [(name, tab) for _l, name, tab in layers],
+                                      progress=lambda _n: QApplication.processEvents())
+                self._log(tr("written", path=path))
+                to_load = [(level, name, f"{path}|layername={name}", tab) for level, name, tab in layers]
+            else:
+                for level, name, tab in layers:
+                    path = target_path(("shp", name))
+                    gis_export.write_shp(path, tab)
+                    self._save_aliases(path, tab[0])
+                    to_load.append((level, name, path, tab))
+                    self._log(tr("written", path=path))
+                    QApplication.processEvents()
         except OSError as exc:
             QMessageBox.critical(
                 self, "NP Downloader",
@@ -989,9 +1115,7 @@ class NpDialog(QDialog):
             return
 
         if self.chk_load.isChecked():
-            for path, name in to_load:
-                # La couche des cellules est reconnue à son fichier, pas à son nom traduit.
-                self._load_csv(path, name, polygons=name == tr("layer_cells"))
+            self._load_layers(f"NP {field(step)} {tag}", to_load)
 
         message = tr("saved", n=len(records), folder=folder)
         if failures:
@@ -1001,12 +1125,56 @@ class NpDialog(QDialog):
         self.iface.messageBar().pushSuccess("NP Downloader", message)
 
     @staticmethod
+    def _save_aliases(path, columns):
+        """Shapefile : un fichier .qml fait afficher les noms complets dans la table de QGIS."""
+        layer = QgsVectorLayer(path, "alias", "ogr")
+        if not layer.isValid():
+            return
+        for long_name, short_name, _kind in columns:
+            index = layer.fields().indexOf(short_name)
+            if index >= 0 and long_name != short_name:
+                layer.setFieldAlias(index, long_name)
+        layer.saveNamedStyle(os.path.splitext(path)[0] + ".qml", categories=QgsMapLayer.Fields)
+
+    def _load_layers(self, title, entries):
+        """Un groupe par téléchargement : les tables pour carte en haut et cochées,
+        l'historique en dessous dans un sous-groupe décoché."""
+        main = QgsProject.instance().layerTreeRoot().insertGroup(0, title)
+        has_map = any(level == "carte" for level, _n, _s, _t in entries)
+        history = None
+        for level, name, source, _table in sorted(entries, key=lambda e: e[0] != "carte"):
+            parent = main
+            if level != "carte":
+                if history is None:
+                    history = main.addGroup(field("historique"))
+                    history.setItemVisibilityChecked(not has_map)
+                    history.setExpanded(not has_map)
+                parent = history
+            layer = QgsVectorLayer(source, name, "ogr")
+            if not layer.isValid():
+                self._log(tr("load_failed", path=source, detail=""))
+                continue
+            QgsProject.instance().addMapLayer(layer, False)
+            parent.addLayer(layer).setExpanded(False)
+
+    @staticmethod
+    def _remove_empty_groups():
+        """Retire les groupes du plugin vidés par le remplacement des fichiers."""
+        root = QgsProject.instance().layerTreeRoot()
+        for group in list(root.findGroups()):
+            if group.name().startswith("NP "):
+                for child in list(group.findGroups()):
+                    if not child.findLayers():
+                        group.removeChildNode(child)
+                if not group.children():
+                    root.removeChildNode(group)
+
+    @staticmethod
     def _release_layers(path):
         """Retire du projet les couches qui lisent ce fichier, avant de le remplacer."""
         target = os.path.normcase(os.path.normpath(path))
         for layer in list(QgsProject.instance().mapLayers().values()):
-            source = layer.source().split("?")[0]
-            local = QUrl(source).toLocalFile() if source.startswith("file:") else source
+            local = layer.source().split("|")[0]
             if os.path.normcase(os.path.normpath(local)) == target:
                 QgsProject.instance().removeMapLayer(layer.id())
 
@@ -1019,26 +1187,6 @@ class NpDialog(QDialog):
             path = os.path.join(folder, f"{base}_{n}{ext}")
             n += 1
         return path
-
-    def _load_csv(self, path, name, polygons=False):
-        sep, dec = core.csv_options()
-        geom = "&wktField=wkt" if polygons else "&xField=lon&yField=lat"
-        enc = lambda c: QUrl.toPercentEncoding(c).data().decode()
-        # Deux écritures de l'URI : en clair, puis avec les séparateurs encodés.
-        queries = [f"?type=csv&delimiter={sep}&decimalPoint={dec}", f"?type=csv&delimiter={enc(sep)}&decimalPoint={enc(dec)}"]
-        layer = None
-        for query in queries:
-            uri = QUrl.fromLocalFile(path).toString() + query + geom + "&crs=EPSG:4326&detectTypes=yes"
-            layer = QgsVectorLayer(uri, name, "delimitedtext")
-            if layer.isValid():
-                QgsProject.instance().addMapLayer(layer)
-                return
-        detail = ""
-        try:
-            detail = " " + layer.error().summary()
-        except Exception:
-            pass
-        self._log(tr("load_failed", path=path, detail=detail))
 
     def closeEvent(self, event):
         if self._running:

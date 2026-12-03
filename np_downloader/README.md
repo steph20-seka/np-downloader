@@ -16,13 +16,14 @@ Le format du CSV se règle dans la fenêtre : « Excel français » (point-virgu
 ## Langue / Language
 
 Bouton **Français / English** en haut à droite ; le choix est mémorisé. Les noms de fichiers et de colonnes
-restent les mêmes dans les deux langues. English: use the button at the top right of the window.
+(table attributaire) suivent la langue active au moment du téléchargement. English: use the button at the top right of the window.
 
 ## Variables NASA POWER
 
 42 variables (humidité et température du sol, eau, températures, humidité, vent, rayonnement, pression), unités de la communauté AG :
 rayonnement en MJ/m²/jour. NASA limite à 20 variables par requête : au-delà, le plugin en envoie plusieurs.
 Les directions du vent sont moyennées de façon circulaire.
+L'eau précipitable (PW) et l'albédo ne commencent qu'en 2001 chez NASA : le plugin le signale et laisse ces années vides.
 Aux pas mensuel et annuel, les « maximum » et « minimum » de NASA sont les extrêmes de la période.
 
 ## Limites
@@ -37,9 +38,23 @@ Aux pas mensuel et annuel, les « maximum » et « minimum » de NASA sont les e
 - **ERA5** via Open-Meteo : cellules de 0,25° (environ 28 km), jusqu'à 60 cellules (le modèle ERA5 d'Open-Meteo ne fournit pas la pluie, le vent ni le rayonnement en valeurs quotidiennes)
   (le quota gratuit d'Open-Meteo compte chaque longue requête pour plusieurs appels).
 
-## Fichiers produits (un seul dossier, un seul fichier par type)
+## Ce que vous obtenez
 
-- `<Source>_quotidien_<début>_<fin>.csv` : toute la période, toutes les cellules (colonne `id`).
-- `<Source>_mensuel_<début>_<fin>.csv` : pluie cumulée, autres variables moyennées.
-- `<Source>_cellules_<début>_<fin>.csv` : une ligne par cellule avec le polygone (colonne `wkt`),
-  la moyenne sur la période et le cumul annuel moyen de pluie, chargé comme couche de polygones.
+Deux sortes de tables, reconnaissables à leur nom :
+
+| Nom | Contenu | À quoi elle sert |
+|---|---|---|
+| `..._POUR_CARTE` | un seul point par emplacement, une colonne par année et la moyenne | cartes, IDW, krigeage |
+| `..._HISTORIQUE_...` | une ligne par point et par date | graphiques, calculs, Excel |
+
+En anglais : `FOR_MAP` et `HISTORY`. La table pour carte demande au moins une année complète.
+
+- **CSV**, toujours produit, dans le dossier de sortie.
+- **Couches SIG** de points : GeoPackage (noms complets) ou Shapefile (colonnes de 10 caractères, un `.qml` affiche
+  les noms complets dans QGIS).
+- **Empilées** : toutes les variables dans la même table. **Séparées** : une table par variable.
+
+Dans QGIS : un groupe par téléchargement, les tables pour carte en haut, l'historique en dessous, décoché.
+
+Bilan par année : pluie, évaporation et jours de gel cumulés, directions du vent en moyenne circulaire, autres
+variables moyennées. Le journal signale une pluie annuelle anormalement faible.

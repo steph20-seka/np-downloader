@@ -23,9 +23,9 @@ import urllib.parse
 import urllib.request
 
 try:
-    from .i18n import tr
+    from .i18n import field, short, tr
 except ImportError:       # exécution hors du paquet (tests)
-    from i18n import tr
+    from i18n import field, short, tr
 
 API_NASA = "https://power.larc.nasa.gov/api/temporal/daily/point"
 API_NASA_MONTHLY = "https://power.larc.nasa.gov/api/temporal/monthly/point"
@@ -85,10 +85,6 @@ SOURCES = {
     },
 }
 
-# Paramètres moyennés sur la période pour la couche des cellules.
-TEMPERATURE_MOYENNE = {"T2M", "temperature_2m_mean"}
-
-
 def mean_value(p, values):
     """Moyenne d'une série : circulaire (vectorielle) pour les directions, arithmétique sinon.
 
@@ -141,12 +137,6 @@ def snap_to_grid(lon, lat, lat_step, lon_step):
 def cell_rect(lon, lat, lat_step, lon_step):
     """Rectangle (ouest, sud, est, nord) de la cellule centrée en (lon, lat)."""
     return (lon - lon_step / 2, lat - lat_step / 2, lon + lon_step / 2, lat + lat_step / 2)
-
-
-def cell_wkt(lon, lat, lat_step, lon_step):
-    """Polygone WKT de la cellule, pour une couche de cellules en CSV."""
-    w, s, e, n = cell_rect(lon, lat, lat_step, lon_step)
-    return f"POLYGON(({w:.5f} {s:.5f},{e:.5f} {s:.5f},{e:.5f} {n:.5f},{w:.5f} {n:.5f},{w:.5f} {s:.5f}))"
 
 
 # ---------------------------------------------------------------------- URL et lecture
@@ -284,14 +274,8 @@ def fetch_point(source, lon, lat, start, end, params, timeout=120, retries=2):
     return PARSERS[source](payload, params)
 
 
-def fetch_nasa_series(lon, lat, start, end, params, step, timeout=120, retries=2):
-    """Série mensuelle ou annuelle d'un point, directement depuis l'API mensuelle de NASA POWER.
-
-    NASA donne des moyennes journalières : la pluie (mm/jour) est convertie en mm/mois
-    (x jours du mois) ou en mm/an (x jours de l'année). Clé AAAA13 = valeur annuelle.
-    Les mois sont retenus dans [start, end] ; une année n'est retenue que si elle tient
-    entièrement dans la période. start et end au format AAAAMMJJ.
-    """
+def _nasa_monthly_raw(lon, lat, start, end, params, timeout, retries):
+    """Séries brutes de l'API mensuelle (clés AAAAMM, AAAA13 = année)."""
     urls = []
     for lot in chunks(params):
         query = urllib.parse.urlencode(
@@ -303,7 +287,30 @@ def fetch_nasa_series(lon, lat, start, end, params, step, timeout=120, retries=2
             safe=",",
         )
         urls.append(f"{API_NASA_MONTHLY}?{query}")
-    series = _nasa_series(urls, timeout, retries)
+    return _nasa_series(urls, timeout, retries)
+
+
+def fetch_nasa_monthly_and_annual(lon, lat, start, end, params, timeout=120, retries=2):
+    """(lignes mensuelles, lignes annuelles) à partir des mêmes réponses."""
+    series = _nasa_monthly_raw(lon, lat, start, end, params, timeout, retries)
+    return (_series_rows(series, params, start, end, "mensuel"),
+            _series_rows(series, params, start, end, "annuel"))
+
+
+def fetch_nasa_series(lon, lat, start, end, params, step, timeout=120, retries=2):
+    """Série mensuelle ou annuelle d'un point, directement depuis l'API mensuelle de NASA POWER.
+
+    NASA donne des moyennes journalières : la pluie (mm/jour) est convertie en mm/mois
+    (x jours du mois) ou en mm/an (x jours de l'année). Clé AAAA13 = valeur annuelle.
+    Les mois sont retenus dans [start, end] ; une année n'est retenue que si elle tient
+    entièrement dans la période. start et end au format AAAAMMJJ.
+    """
+    series = _nasa_monthly_raw(lon, lat, start, end, params, timeout, retries)
+    return _series_rows(series, params, start, end, step)
+
+
+def _series_rows(series, params, start, end, step):
+    """Lignes mensuelles ou annuelles tirées des séries brutes de l'API mensuelle."""
     keys = set()
     for p in params:
         keys.update(series.get(p, {}).keys())
@@ -373,11 +380,6 @@ def set_format(name):
         _FORMAT.update(sep=",", dec=".", enc="utf-8")
 
 
-def csv_options():
-    """(séparateur, séparateur décimal) du format courant, pour relire les fichiers dans QGIS."""
-    return _FORMAT["sep"], _FORMAT["dec"]
-
-
 def _open(path):
     return open(path, "w", newline="", encoding=_FORMAT["enc"])
 
@@ -399,21 +401,17 @@ def _row(values):
     return out
 
 
-def _cell(value):
-    return "" if value is None else value
-
-
 def write_daily_csv(path, records, params):
-    """CSV quotidien : id, lon, lat, date, puis un champ par paramètre."""
+    """CSV quotidien : id, lon, lat, date, puis un champ par paramètre (noms dans la langue courante)."""
     with _open(path) as handle:
         writer = _writer(handle)
-        writer.writerow(["id", "lon", "lat", "date"] + list(params))
+        writer.writerow([field(k) for k in ["id", "lon", "lat", "date"] + list(params)])
         for r in records:
             writer.writerow(_row([r["id"], r["lon"], r["lat"], r["date"]] + [r[p] for p in params]))
 
 
 def monthly_columns(params):
-    return [f"{p}_somme" if p in SOMME_MENSUELLE else f"{p}_moy" for p in params]
+    return [f"{field(p)}_{field('somme' if p in SOMME_MENSUELLE else 'moy')}" for p in params]
 
 
 def monthly_summary(records, params):
@@ -441,108 +439,133 @@ def write_monthly_csv(path, summary, params):
     cols = monthly_columns(params)
     with _open(path) as handle:
         writer = _writer(handle)
-        writer.writerow(["id", "lon", "lat", "mois", "nb_jours"] + cols)
+        writer.writerow([field(k) for k in ("id", "lon", "lat", "mois", "nb_jours")] + cols)
         for r in summary:
             writer.writerow(_row([r["id"], r["lon"], r["lat"], r["mois"], r["nb_jours"]]
                                  + [r[c] for c in cols]))
 
 
-def cell_columns(params):
-    """Colonnes de la couche des cellules : cumul annuel moyen pour la pluie, moyenne sinon."""
-    return [f"{p}_cumul_annuel_moy" if p in SOMME_MENSUELLE else f"{p}_moy_periode" for p in params]
-
-
-def annual_total(items, p, min_days=360):
-    """Cumul annuel moyen d'une variable à sommer, calculé sur les années civiles quasi complètes.
-
-    Une année compte si elle a au moins min_days jours valides ; son cumul est ramené à
-    365,25 jours. Retourne (valeur ou None, nombre d'années retenues).
-    """
-    by_year = {}
-    for r in items:
-        if r[p] is not None:
-            by_year.setdefault(r["date"][:4], []).append(r[p])
-    totals = [sum(v) / len(v) * 365.25 for v in by_year.values() if len(v) >= min_days]
-    if not totals:
-        return None, 0
-    return round(sum(totals) / len(totals), 1), len(totals)
-
-
-def cell_summary(records, params, lat_step, lon_step):
-    """Une ligne par cellule : polygone WKT, moyenne sur la période, cumul annuel moyen de pluie.
-
-    Le cumul annuel moyen n'est calculé que sur des années civiles quasi complètes
-    (voir annual_total) : sur une période de moins d'un an il reste vide, au lieu d'une
-    extrapolation trompeuse. nb_annees donne le nombre d'années retenues.
-    """
-    by_cell = {}
-    for r in records:
-        by_cell.setdefault(r["id"], []).append(r)
-    out = []
-    for cell_id, items in sorted(by_cell.items()):
-        first = items[0]
-        rec = {"id": cell_id, "lon": first["lon"], "lat": first["lat"],
-               "wkt": cell_wkt(first["lon"], first["lat"], lat_step, lon_step),
-               "nb_jours": len(items), "nb_annees": 0}
-        for p, col in zip(params, cell_columns(params)):
-            if p in SOMME_MENSUELLE:
-                rec[col], rec["nb_annees"] = annual_total(items, p)
-                continue
-            values = [r[p] for r in items if r[p] is not None]
-            rec[col] = mean_value(p, values) if values else None
-        out.append(rec)
-    return out
-
-
-def write_cells_csv(path, summary, params, count_name="nb_jours"):
-    cols = cell_columns(params)
-    with _open(path) as handle:
-        writer = _writer(handle)
-        writer.writerow(["id", "lon", "lat", count_name, "nb_annees"] + cols + ["wkt"])
-        for r in summary:
-            writer.writerow(_row([r["id"], r["lon"], r["lat"], r["nb_jours"], r["nb_annees"]]
-                                 + [r[c] for c in cols] + [r["wkt"]]))
-
-
 def write_series_csv(path, records, params, label):
-    """CSV mensuel ou annuel : id, lon, lat, <label> (mois ou annee), puis un champ par paramètre."""
+    """CSV mensuel ou annuel : id, lon, lat, <label> ("mois" ou "annee"), puis un champ par paramètre."""
     with _open(path) as handle:
         writer = _writer(handle)
-        writer.writerow(["id", "lon", "lat", label] + list(params))
+        writer.writerow([field(k) for k in ["id", "lon", "lat", label] + list(params)])
         for r in records:
             writer.writerow(_row([r["id"], r["lon"], r["lat"], r["date"]] + [r[p] for p in params]))
 
 
-def cell_summary_series(records, params, lat_step, lon_step, step):
-    """Résumé par cellule à partir de lignes mensuelles ou annuelles.
+# ---------------------------------------------------------------------- bilan annuel et tables SIG
+def write_annual_csv(path, records, params):
+    """Bilan par année : id, lon, lat, annee, puis somme ou moyenne de chaque variable."""
+    with _open(path) as handle:
+        writer = _writer(handle)
+        writer.writerow([field(k) for k in ("id", "lon", "lat", "annee")] + monthly_columns(params))
+        for r in records:
+            writer.writerow(_row([r["id"], r["lon"], r["lat"], r["date"]] + [r[p] for p in params]))
 
-    Pluie : cumul annuel moyen (somme des 12 mois pour les années à 12 mois complets si le pas
-    est mensuel ; moyenne des années sinon). Autres variables : moyenne de la période.
-    nb_jours porte ici le nombre de périodes (mois ou années) de la cellule.
+
+def table(records, params, level, summary=False):
+    """Table (colonnes, lignes) pour gis_export.
+
+    level : "quotidien", "mensuel" ou "annuel". summary=True : résumé calculé par le plugin
+    (colonnes suffixées _somme/_moy ; le résumé mensuel vient de monthly_summary).
     """
-    by_cell = {}
+    from_daily = summary and level == "mensuel"
+    date_key = "mois" if from_daily else "date"
+    name, kind = {"quotidien": ("date", "date"), "mensuel": ("mois", "str"), "annuel": ("annee", "int")}[level]
+    columns = [(field(k), field(k), t) for k, t in (("id", "str"), ("lon", "real"), ("lat", "real"))]
+    columns.append((field(name), field(name), kind))
+    if from_daily:
+        columns.append((field("nb_jours"), field("nb_jours"), "int"))
+    long_names = monthly_columns(params) if summary else [field(p) for p in params]
+    columns += [(long, short(p), "real") for long, p in zip(long_names, params)]
+    keys = long_names if from_daily else list(params)
+    rows = []
     for r in records:
-        by_cell.setdefault(r["id"], []).append(r)
-    out = []
-    for cell_id, items in sorted(by_cell.items()):
-        first = items[0]
-        rec = {"id": cell_id, "lon": first["lon"], "lat": first["lat"],
-               "wkt": cell_wkt(first["lon"], first["lat"], lat_step, lon_step),
-               "nb_jours": len(items), "nb_annees": 0}
-        for p, col in zip(params, cell_columns(params)):
-            values = [r[p] for r in items if r[p] is not None]
-            if p in SOMME_MENSUELLE:
-                if step == "mensuel":
-                    by_year = {}
-                    for r in items:
-                        if r[p] is not None:
-                            by_year.setdefault(r["date"][:4], []).append(r[p])
-                    totals = [sum(v) for v in by_year.values() if len(v) == 12]
-                else:
-                    totals = values
-                rec[col] = round(sum(totals) / len(totals), 1) if totals else None
-                rec["nb_annees"] = len(totals)
-            else:
-                rec[col] = mean_value(p, values) if values else None
-        out.append(rec)
+        values = [r["id"], r["lon"], r["lat"], r[date_key]]
+        if from_daily:
+            values.append(r["nb_jours"])
+        rows.append((r["lon"], r["lat"], values + [r[k] for k in keys]))
+    return columns, rows
+
+
+# ---------------------------------------------------------------------- interpolation
+def interpolation_table(records, params):
+    """Un seul point par emplacement : une colonne par année, puis la moyenne de la période.
+
+    records : bilans annuels (date = année). C'est la forme attendue par IDW ou le krigeage :
+    des points sans doublon, la valeur à interpoler dans un champ. La moyenne reste vide pour
+    un point auquel il manque une année, pour ne pas comparer des périodes différentes.
+    Retourne (colonnes, lignes) au format de gis_export.
+    """
+    years = sorted({r["date"] for r in records})
+    points = {}
+    for r in records:
+        points.setdefault(r["id"], {})[r["date"]] = r
+    columns = [(field(k), field(k), t) for k, t in (("id", "str"), ("lon", "real"), ("lat", "real"))]
+    for p in params:
+        prefix = f"{field(p)}_"
+        for year in years:
+            short_name = f"{field('an')}_{year}" if len(params) == 1 else f"{short(p)[:5]}_{year}"
+            columns.append((f"{prefix}{year}", short_name, "real"))
+        mean_short = field("moyenne") if len(params) == 1 else f"{short(p)[:6]}_moy"
+        columns.append((f"{prefix}{field('moy')}_{years[0]}_{years[-1]}", mean_short, "real"))
+    columns = _unique_short(columns)
+    rows = []
+    for cell_id, by_year in sorted(points.items()):
+        first = next(iter(by_year.values()))
+        values = [cell_id, first["lon"], first["lat"]]
+        for p in params:
+            series = [by_year[y][p] if y in by_year else None for y in years]
+            complete = all(v is not None for v in series)
+            values += series + [mean_value(p, series) if complete else None]
+        rows.append((first["lon"], first["lat"], values))
+    return columns, rows
+
+
+def _unique_short(columns):
+    """Noms courts distincts (10 caractères au maximum), même avec beaucoup de variables réunies."""
+    seen, out = set(), []
+    for long_name, short_name, kind in columns:
+        name, n = short_name[:10], 1
+        while name in seen:
+            n += 1
+            name = f"{short_name[:10 - len(str(n))]}{n}"
+        seen.add(name)
+        out.append((long_name, name, kind))
     return out
+
+
+def write_table_csv(path, table_):
+    columns, rows = table_
+    with _open(path) as handle:
+        writer = _writer(handle)
+        writer.writerow([long_name for long_name, _short, _kind in columns])
+        for _lon, _lat, values in rows:
+            writer.writerow(_row(values))
+
+
+def suspect_rain(records, params, ratio=0.2, floor=100.0):
+    """Années dont la pluie annuelle est très inférieure à la médiane des autres, point par point.
+
+    Seuil volontairement large (moins de 20 % d'une médiane d'au moins 100 mm) : il signale
+    une anomalie probable de la source, sans rien corriger. Retourne [(id, année, valeur, médiane)].
+    """
+    found = []
+    for p in params:
+        if p not in ("PRECTOTCORR", "precipitation_sum"):
+            continue
+        points = {}
+        for r in records:
+            if r[p] is not None:
+                points.setdefault(r["id"], []).append((r["date"], r[p]))
+        for cell_id, series in sorted(points.items()):
+            if len(series) < 3:
+                continue
+            for year, value in series:
+                others = sorted(v for y, v in series if y != year)
+                middle = len(others) // 2
+                median = others[middle] if len(others) % 2 else (others[middle - 1] + others[middle]) / 2
+                if median >= floor and value < ratio * median:
+                    found.append((cell_id, year, value, median))
+    return found

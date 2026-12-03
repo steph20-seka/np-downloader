@@ -86,7 +86,24 @@ TEXTS = {
     "folder": ("Dossier :", "Folder:"),
     "folder_title": ("Dossier de sortie", "Output folder"),
     "chk_monthly": ("Résumé mensuel", "Monthly summary"),
-    "chk_cells": ("Couche des cellules (moyennes)", "Cell layer (averages)"),
+    "chk_annual": ("Bilan par année et table pour carte", "Yearly summary and map table"),
+    "gis_format": ("Couches SIG :", "GIS layers:"),
+    "gis_gpkg": ("GeoPackage (noms complets)", "GeoPackage (full names)"),
+    "gis_shp": ("Shapefile (colonnes de 10 caractères)", "Shapefile (10-character columns)"),
+    "org_empile": ("Empilées : toutes les variables ensemble", "Stacked: all variables together"),
+    "org_separe": ("Séparées : une couche par variable", "Separate: one layer per variable"),
+    "waiting": ("  Le serveur est lent : en attente depuis {s} s. Le téléchargement continue.",
+                "  The server is slow: waiting for {s} s. The download is still running."),
+    "shp_too_wide": ("Trop de colonnes pour un seul Shapefile : la table pour carte est séparée par variable.",
+                     "Too many columns for one Shapefile: the map table is split by variable."),
+    "suspect_rain": (
+        "ATTENTION : pluie de {year} anormalement faible au point {id} ({value} mm contre {median} mm "
+        "les autres années). Vérifie cette année avec une autre source avant toute carte.",
+        "WARNING: {year} rainfall abnormally low at point {id} ({value} mm against {median} mm "
+        "in other years). Check that year against another source before mapping."),
+    "writing_gis": ("Écriture des couches SIG...", "Writing GIS layers..."),
+    "no_full_year": ("Aucune année complète : le bilan par année n'est pas produit.",
+                     "No full year: the yearly summary is not produced."),
     "chk_load": ("Ajouter à QGIS", "Add to QGIS"),
     "csv_format": ("Format CSV :", "CSV format:"),
     "fmt_excel": ("Excel français (point-virgule, virgule décimale)", "French Excel (semicolon, decimal comma)"),
@@ -95,7 +112,6 @@ TEXTS = {
     "btn_close": ("Fermer", "Close"),
     "btn_go": ("Télécharger", "Download"),
     # messages
-    "preview": ("Cellules NP (aperçu)", "NP cells (preview)"),
     "bad_crs": ("Le système de coordonnées de la carte est invalide.", "The map coordinate system is invalid."),
     "bad_reproj": ("Impossible de reprojeter l'emprise de la carte en WGS 84.", "Cannot reproject the map extent to WGS 84."),
     "bad_value": ("{name} : valeur invalide (écris par exemple 7.40).", "{name}: invalid value (type for example 7.40)."),
@@ -133,6 +149,11 @@ TEXTS = {
     "probing": ("Vérification de la source (requête test)...", "Checking the source (test request)..."),
     "probe_empty": ("La source ne fournit aucune valeur pour : {vars}. Décoche ces variables ou change de source.",
                     "The source returns no value for: {vars}. Untick them or change the source."),
+    "probe_late": (
+        "  Attention : {vars} commence après le début de la période chez NASA (par exemple 2001 pour l'eau "
+        "précipitable et l'albédo). Les premières années restent vides pour ces variables.",
+        "  Warning: {vars} starts after the beginning of the period at NASA (for example 2001 for precipitable "
+        "water and albedo). The first years stay empty for these variables."),
     "probe_ok": ("  Source vérifiée, toutes les variables répondent.", "  Source checked, all variables respond."),
     "cell_progress": ("Cellule {i}/{total} ({lat}, {lon})...", "Cell {i}/{total} ({lat}, {lon})..."),
     "cell_failed": ("  Échec : {error}", "  Failed: {error}"),
@@ -161,12 +182,9 @@ TEXTS = {
     "layer_quotidien": ("NP quotidien", "NP daily"),
     "layer_mensuel": ("NP mensuel", "NP monthly"),
     "layer_annuel": ("NP annuel", "NP annual"),
-    "layer_cells": ("NP cellules", "NP cells"),
     "rain_month": ("Pluie et évaporation exprimées en mm par mois.", "Rainfall and evaporation in mm per month."),
     "rain_year": ("Pluie et évaporation exprimées en mm par an.", "Rainfall and evaporation in mm per year."),
     "written": ("Fichier écrit : {path}", "File written: {path}"),
-    "no_full_year": ("Aucune année complète : les cumuls annuels ne sont pas calculés.",
-                     "No full year: annual totals are not computed."),
     "write_error": (
         "Écriture impossible ({error}). Si le fichier est ouvert dans Excel, ferme-le puis recommence.",
         "Cannot write ({error}). If the file is open in Excel, close it and try again."),
@@ -239,6 +257,103 @@ PARAMS = {
     "wind_speed_10m_max": ("Vent maximal à 10 m (km/h)", "Maximum wind speed at 10 m (km/h)"),
     "shortwave_radiation_sum": ("Rayonnement solaire (MJ/m²/jour)", "Solar radiation (MJ/m²/day)"),
 }
+
+
+# Noms des colonnes (table attributaire et CSV) et mots des noms de fichiers : (français, anglais).
+# Sans accents ni espaces, pour rester lisibles par tout logiciel SIG.
+FIELDS = {
+    "id": ("id", "id"), "lon": ("lon", "lon"), "lat": ("lat", "lat"), "date": ("date", "date"),
+    "mois": ("mois", "month"), "annee": ("annee", "year"), "nb_jours": ("nb_jours", "nb_days"),
+    "somme": ("somme", "sum"), "moy": ("moy", "mean"),
+    "quotidien": ("quotidien", "daily"), "mensuel": ("mensuel", "monthly"), "annuel": ("annuel", "annual"),
+    "GWETTOP": ("humidite_sol_surface", "soil_wetness_surface"),
+    "GWETROOT": ("humidite_zone_racinaire", "soil_wetness_root"),
+    "GWETPROF": ("humidite_profil_sol", "soil_wetness_profile"),
+    "PRECTOTCORR": ("pluie", "rain"),
+    "PW": ("eau_precipitable", "precipitable_water"),
+    "EVPTRNS": ("energie_evapotranspiration", "evapotranspiration_energy"),
+    "EVLAND": ("evaporation_sol", "land_evaporation"),
+    "T2M": ("temperature_2m", "temperature_2m"),
+    "T2M_MAX": ("temperature_max_2m", "max_temperature_2m"),
+    "T2M_MIN": ("temperature_min_2m", "min_temperature_2m"),
+    "T2M_RANGE": ("amplitude_thermique_2m", "temperature_range_2m"),
+    "T2MDEW": ("point_rosee_2m", "dew_point_2m"),
+    "T2MWET": ("temperature_humide_2m", "wet_bulb_temperature_2m"),
+    "TS": ("temperature_surface", "skin_temperature"),
+    "TS_MAX": ("temperature_surface_max", "max_skin_temperature"),
+    "TS_MIN": ("temperature_surface_min", "min_skin_temperature"),
+    "FROST_DAYS": ("jours_de_gel", "frost_days"),
+    "RH2M": ("humidite_relative_2m", "relative_humidity_2m"),
+    "QV2M": ("humidite_specifique_2m", "specific_humidity_2m"),
+    "WS2M": ("vent_2m", "wind_speed_2m"),
+    "WS2M_MAX": ("vent_max_2m", "max_wind_speed_2m"),
+    "WS2M_MIN": ("vent_min_2m", "min_wind_speed_2m"),
+    "WS2M_RANGE": ("amplitude_vent_2m", "wind_speed_range_2m"),
+    "WD2M": ("direction_vent_2m", "wind_direction_2m"),
+    "U2M": ("vent_u_est_2m", "wind_u_east_2m"),
+    "V2M": ("vent_v_nord_2m", "wind_v_north_2m"),
+    "WS10M": ("vent_10m", "wind_speed_10m"),
+    "WS10M_MAX": ("vent_max_10m", "max_wind_speed_10m"),
+    "WS10M_MIN": ("vent_min_10m", "min_wind_speed_10m"),
+    "WD10M": ("direction_vent_10m", "wind_direction_10m"),
+    "ALLSKY_SFC_SW_DWN": ("rayonnement_solaire", "solar_radiation"),
+    "ALLSKY_SFC_LW_DWN": ("rayonnement_grandes_ondes", "longwave_downward"),
+    "ALLSKY_SFC_SW_UP": ("rayonnement_reflechi", "shortwave_upward"),
+    "ALLSKY_SRF_ALB": ("albedo", "albedo"),
+    "PS": ("pression_surface", "surface_pressure"),
+    "TSURF": ("temperature_couche_surface", "surface_layer_temperature"),
+    "TSOIL1": ("temperature_sol_couche1", "soil_temperature_layer1"),
+    "TSOIL2": ("temperature_sol_couche2", "soil_temperature_layer2"),
+    "TSOIL3": ("temperature_sol_couche3", "soil_temperature_layer3"),
+    "TSOIL4": ("temperature_sol_couche4", "soil_temperature_layer4"),
+    "TSOIL5": ("temperature_sol_couche5", "soil_temperature_layer5"),
+    "TSOIL6": ("temperature_sol_couche6", "soil_temperature_layer6"),
+    "precipitation_sum": ("pluie", "rain"),
+    "temperature_2m_mean": ("temperature_2m", "temperature_2m"),
+    "temperature_2m_max": ("temperature_max_2m", "max_temperature_2m"),
+    "temperature_2m_min": ("temperature_min_2m", "min_temperature_2m"),
+    "wind_speed_10m_max": ("vent_max_10m_kmh", "max_wind_speed_10m_kmh"),
+    "shortwave_radiation_sum": ("rayonnement_solaire", "solar_radiation"),
+    "toutes": ("toutes_variables", "all_variables"),
+    "carte": ("POUR_CARTE", "FOR_MAP"), "historique": ("HISTORIQUE", "HISTORY"),
+    "an": ("an", "y"), "moyenne": ("moyenne", "mean_all"),
+}
+
+
+def field(key):
+    return FIELDS[key][LANGUES.index(_LANG["code"])]
+
+
+# Noms de colonnes des Shapefile (10 caractères au maximum) : (français, anglais).
+SHORT = {
+    "GWETTOP": ("hum_sol_sf", "soil_surf"), "GWETROOT": ("hum_racine", "soil_root"),
+    "GWETPROF": ("hum_profil", "soil_prof"), "PRECTOTCORR": ("pluie", "rain"),
+    "PW": ("eau_precip", "precip_wat"), "EVPTRNS": ("ener_evapo", "evapo_ener"),
+    "EVLAND": ("evapo_sol", "land_evap"), "T2M": ("temp_2m", "temp_2m"),
+    "T2M_MAX": ("tmax_2m", "tmax_2m"), "T2M_MIN": ("tmin_2m", "tmin_2m"),
+    "T2M_RANGE": ("ampl_t_2m", "trange_2m"), "T2MDEW": ("rosee_2m", "dewpt_2m"),
+    "T2MWET": ("thum_2m", "wetbulb_2m"), "TS": ("temp_surf", "skin_temp"),
+    "TS_MAX": ("tsurf_max", "skin_tmax"), "TS_MIN": ("tsurf_min", "skin_tmin"),
+    "FROST_DAYS": ("jours_gel", "frost_days"), "RH2M": ("hum_rel_2m", "rel_hum_2m"),
+    "QV2M": ("hum_spe_2m", "spec_hum2m"), "WS2M": ("vent_2m", "wind_2m"),
+    "WS2M_MAX": ("vent_max2m", "wind_max2m"), "WS2M_MIN": ("vent_min2m", "wind_min2m"),
+    "WS2M_RANGE": ("ampl_v_2m", "wind_rng2m"), "WD2M": ("dir_vent2m", "wind_dir2m"),
+    "U2M": ("vent_u_2m", "wind_u_2m"), "V2M": ("vent_v_2m", "wind_v_2m"),
+    "WS10M": ("vent_10m", "wind_10m"), "WS10M_MAX": ("vent_max10", "wind_max10"),
+    "WS10M_MIN": ("vent_min10", "wind_min10"), "WD10M": ("dir_vent10", "wind_dir10"),
+    "ALLSKY_SFC_SW_DWN": ("ray_solair", "solar_rad"), "ALLSKY_SFC_LW_DWN": ("ray_gr_ond", "lw_down"),
+    "ALLSKY_SFC_SW_UP": ("ray_reflec", "sw_up"), "ALLSKY_SRF_ALB": ("albedo", "albedo"),
+    "PS": ("pression", "pressure"), "TSURF": ("temp_c_srf", "surf_layer"),
+    "TSOIL1": ("tsol_c1", "tsoil_l1"), "TSOIL2": ("tsol_c2", "tsoil_l2"), "TSOIL3": ("tsol_c3", "tsoil_l3"),
+    "TSOIL4": ("tsol_c4", "tsoil_l4"), "TSOIL5": ("tsol_c5", "tsoil_l5"), "TSOIL6": ("tsol_c6", "tsoil_l6"),
+    "precipitation_sum": ("pluie", "rain"), "temperature_2m_mean": ("temp_2m", "temp_2m"),
+    "temperature_2m_max": ("tmax_2m", "tmax_2m"), "temperature_2m_min": ("tmin_2m", "tmin_2m"),
+    "wind_speed_10m_max": ("vmax10_kmh", "wmax10_kmh"), "shortwave_radiation_sum": ("ray_solair", "solar_rad"),
+}
+
+
+def short(key):
+    return SHORT[key][LANGUES.index(_LANG["code"])]
 
 
 def param_label(code):
