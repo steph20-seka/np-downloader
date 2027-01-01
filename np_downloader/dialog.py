@@ -28,7 +28,7 @@ import time
 from qgis.PyQt.QtCore import QDate, QSettings, QThread, QTimer, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -43,6 +43,8 @@ SETTINGS = "NPDownloader"
 DEFAULT_FOLDER = "P:/Projets SIG"
 # Les jeux de données ont quelques jours de retard : on ne demande pas plus récent.
 DELAI_JOURS = 7
+
+LARGEUR_LISTE = 380      # largeur de la liste des variables en disposition large
 
 MODES = ["canvas", "layer", "point", "box"]
 
@@ -208,8 +210,74 @@ class NpDialog(QDialog):
         set_language(saved)
         self.setWindowTitle("NP Downloader")
         self.setStyleSheet(STYLE)
+        # Fenêtre ordinaire : boutons réduire, agrandir, fermer et bords étirables.
+        self.setWindowFlags(Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+                            | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
+                            | Qt.WindowCloseButtonHint)
+        self.setSizeGripEnabled(True)
+        self._narrow = False
         self._build_ui()
+        self._measure()
+        self._restore_size()
+        self._reflow()
         self.finished.connect(self._remove_preview)
+        self.finished.connect(self._save_size)
+
+    # ------------------------------------------------------------------ taille
+    def _restore_size(self):
+        """Rouvre à la dernière taille utilisée, sans jamais dépasser l'écran."""
+        self.setMinimumSize(420, 320)
+        screen = self.iface.mainWindow().screen() or QApplication.primaryScreen()
+        free = screen.availableGeometry()
+        wanted = self._content.sizeHint()
+        width = wanted.width() + 24
+        height = wanted.height() + 190        # bandeau, suivi et boutons
+        saved = QSettings(SETTINGS, "NPDownloader").value("taille", None)
+        if saved is not None:
+            width, height = saved.width(), saved.height()
+        self.resize(min(width, int(free.width() * 0.92)), min(height, int(free.height() * 0.88)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._reflow()
+
+    def _reflow(self, force=False):
+        """Fenêtre étroite : les colonnes passent l'une sous l'autre."""
+        if not hasattr(self, "_wide_width"):
+            return
+        narrow = self.width() < self._wide_width
+        if narrow == self._narrow and not force:
+            return
+        self._narrow = narrow
+        self._cols.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+        self.param_scroll.setMinimumHeight(220 if narrow else 120)
+        self._fit_params()
+        self._out_layout.removeWidget(self.cb_org)
+        if narrow:
+            self._out_layout.addWidget(self.cb_org, 4, 1, 1, 3)
+            self._out_layout.removeWidget(self.cb_gis)
+            self._out_layout.addWidget(self.cb_gis, 3, 1, 1, 3)
+        else:
+            self._out_layout.removeWidget(self.cb_gis)
+            self._out_layout.addWidget(self.cb_gis, 3, 1)
+            self._out_layout.addWidget(self.cb_org, 3, 2, 1, 2)
+        # Les trois cases de sortie : côte à côte en large, empilées en étroit.
+        for i, check in enumerate((self.chk_monthly, self.chk_annual, self.chk_load)):
+            self._out_layout.removeWidget(check)
+            if narrow:
+                self._out_layout.addWidget(check, 5 + i, 0, 1, 4)
+            else:
+                self._out_layout.addWidget(check, 1, 1 + i)
+
+    def _measure(self):
+        """Largeur nécessaire à la disposition en colonnes (elle dépend de la langue)."""
+        left, center = (self._cols.itemAt(i).minimumSize().width() for i in (0, 1))
+        self._wide_width = left + center + LARGEUR_LISTE + 100
+        self._reflow(force=True)
+
+    def _save_size(self, *_):
+        if not (self.isMaximized() or self.isMinimized()):
+            QSettings(SETTINGS, "NPDownloader").setValue("taille", self.size())
 
     # ------------------------------------------------------------------ langue
     def _t(self, setter, key):
@@ -230,10 +298,12 @@ class NpDialog(QDialog):
                 combo.setItemText(i, name)
         for code, cb in self.param_checks.items():
             cb.setText(f"{param_label(code)}  [{code}]")
+            cb.setToolTip(cb.text())
         for label, key in self._group_labels:
             label.setText(tr(key))
         self._fit_params()
         self._show_info()
+        self._measure()
 
     def _on_language(self, button):
         set_language(button.property("langue"))
@@ -255,10 +325,10 @@ class NpDialog(QDialog):
         name = QLabel("<span style='font-size:17pt; font-weight:bold;'>NP Downloader</span>")
         subtitle = QLabel()
         self._t(subtitle.setText, "subtitle")
+        subtitle.setWordWrap(True)
         titles.addWidget(name)
         titles.addWidget(subtitle)
-        head.addLayout(titles)
-        head.addStretch(1)
+        head.addLayout(titles, 1)
         self.lang_group = QButtonGroup(self)
         for code, text in (("fr", "Français"), ("en", "English")):
             btn = QPushButton(text)
@@ -272,11 +342,20 @@ class NpDialog(QDialog):
         self.lang_group.buttonClicked.connect(self._on_language)
         root.addWidget(header)
 
+        self._content = QWidget()
+        content = QVBoxLayout(self._content)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        page = QScrollArea()
+        page.setWidgetResizable(True)
+        page.setFrameShape(QFrame.NoFrame)
+
         body = QWidget()
         cols = QHBoxLayout(body)
+        self._cols = cols
         cols.setContentsMargins(16, 14, 16, 8)
         cols.setSpacing(16)
-        root.addWidget(body)
+        content.addWidget(body, 1)
 
         # --- colonne de gauche : source de la zone
         left = QVBoxLayout()
@@ -382,6 +461,7 @@ class NpDialog(QDialog):
         out = QGroupBox()
         self._t(out.setTitle, "box_out")
         out_layout = QGridLayout(out)
+        self._out_layout = out_layout
         self.fw_dir = QgsFileWidget()
         self.fw_dir.setStorageMode(QgsFileWidget.GetDirectory)
         self._t(self.fw_dir.setDialogTitle, "folder_title")
@@ -419,8 +499,18 @@ class NpDialog(QDialog):
         self._t(lbl.setText, "csv_format")
         out_layout.addWidget(lbl, 2, 0)
         out_layout.addWidget(self.cb_format, 2, 1, 1, 3)
+        # Listes déroulantes : elles peuvent rétrécir avec la fenêtre.
+        for combo in (self.cb_gis, self.cb_org, self.cb_format):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
         footer.addWidget(out)
+        content.addLayout(footer)
+        page.setWidget(self._content)
+        root.addWidget(page, 1)
 
+        # Suivi et boutons restent visibles quelle que soit la taille de la fenêtre.
+        footer = QVBoxLayout()
+        footer.setContentsMargins(16, 6, 16, 12)
         self.progress = QProgressBar()
         self.progress.setValue(0)
         self.log = QPlainTextEdit()
@@ -668,6 +758,7 @@ class NpDialog(QDialog):
                 self.param_layout.addWidget(label)
             for code in codes:
                 cb = QCheckBox(f"{param_label(code)}  [{code}]")
+                cb.setToolTip(cb.text())
                 cb.setChecked(code in spec["defaut"])
                 self.param_checks[code] = cb
                 self.param_layout.addWidget(cb)
@@ -682,7 +773,9 @@ class NpDialog(QDialog):
         longest = max(w.sizeHint().width() for w in widgets)
         margins = self.param_layout.contentsMargins()
         bar = self.param_scroll.verticalScrollBar().sizeHint().width()
-        self.param_scroll.setMinimumWidth(longest + margins.left() + margins.right() + bar + 8)
+        needed = longest + margins.left() + margins.right() + bar + 8
+        # En étroit, la liste suit la fenêtre et défile seule si un libellé dépasse.
+        self.param_scroll.setMinimumWidth(0 if getattr(self, "_narrow", False) else min(needed, LARGEUR_LISTE))
 
     def _on_source_changed(self, *_):
         self._source = self.cb_source.currentData()

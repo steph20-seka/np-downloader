@@ -226,10 +226,12 @@ PARSERS = {"nasa": parse_nasa, "era5": parse_era5}
 
 def _get_json(url, timeout=120, retries=2):
     """Requête GET renvoyant le JSON décodé. Réessaie sur les erreurs passagères."""
+    if not url.startswith("https://"):  # jamais de file:// ni d'autre schéma
+        raise PowerError(f"URL : {url}")
     request = urllib.request.Request(url, headers=USER_AGENT)
     for attempt in range(retries + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")
