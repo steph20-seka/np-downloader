@@ -1,11 +1,16 @@
 [general]
 name=NP Downloader
 qgisMinimumVersion=3.30
-description=Download NASA POWER and ERA5 climate data (daily, monthly, annual). Interface en français et en anglais.
+description=Télécharge les données climatiques NASA POWER et ERA5 (pluie, température, vent, rayonnement), par jour, par mois ou par année. Downloads NASA POWER and ERA5 climate data (rainfall, temperature, wind, radiation), daily, monthly or annual.
+description[fr]=Télécharge les données climatiques NASA POWER et ERA5 (pluie, température, vent, rayonnement), par jour, par mois ou par année.
+description[en]=Downloads NASA POWER and ERA5 climate data (rainfall, temperature, wind, radiation), daily, monthly or annual.
 version=1.1
-author=Seka Kouassi Stéphane
+author=STEPHANE K. SEKA
 email=Stephenseka33@gmail.com
-about=Requires an Internet connection, no account and no extra Python library. English and French interface. Download climate data (NASA POWER, ERA5) at daily, monthly or annual step for a map canvas, layer, point or extent; one CSV for the whole period, added to QGIS. Télécharge les données climatiques (NASA POWER, ERA5) au pas quotidien, mensuel ou annuel, pour une zone prise sur le canevas, une couche, un point ou une emprise. Un seul CSV pour toute la période, ajouté à QGIS.
+about=Télécharge les données climatiques NASA POWER et ERA5 au pas quotidien, mensuel ou annuel, pour une zone prise sur le canevas, une couche, un point ou une emprise. Un seul CSV pour toute la période, et des couches de points GeoPackage ou Shapefile prêtes pour la cartographie. Interface en français et en anglais. Il faut une connexion Internet, mais ni compte ni bibliothèque Python supplémentaire.
+    English: Downloads NASA POWER and ERA5 climate data at daily, monthly or annual step, for a map canvas, a layer, a point or an extent. One CSV for the whole period, and GeoPackage or Shapefile point layers ready for mapping. French and English interface. An Internet connection is required, but no account and no extra Python library.
+about[fr]=Télécharge les données climatiques NASA POWER et ERA5 au pas quotidien, mensuel ou annuel, pour une zone prise sur le canevas, une couche, un point ou une emprise. Un seul CSV pour toute la période, et des couches de points GeoPackage ou Shapefile prêtes pour la cartographie. Interface en français et en anglais. Il faut une connexion Internet, mais ni compte ni bibliothèque Python supplémentaire.
+about[en]=Downloads NASA POWER and ERA5 climate data at daily, monthly or annual step, for a map canvas, a layer, a point or an extent. One CSV for the whole period, and GeoPackage or Shapefile point layers ready for mapping. French and English interface. An Internet connection is required, but no account and no extra Python library.
 repository=https://github.com/steph20-seka/np-downloader
 homepage=https://github.com/steph20-seka/np-downloader
 tracker=https://github.com/steph20-seka/np-downloader/issues
